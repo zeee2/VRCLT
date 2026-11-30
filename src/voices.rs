@@ -19,7 +19,11 @@ use std::{
 };
 use tokio::runtime::Runtime;
 
-const API: &str = "https://api.soniox.com/v1";
+const API_US: &str = "https://api.soniox.com/v1";
+const API_JP: &str = "https://api.jp.soniox.com/v1";
+fn api_url(region: &str) -> &'static str {
+    if region == "jp" { API_JP } else { API_US }
+}
 struct Voice {
     id: String,
     name: String,
@@ -231,6 +235,7 @@ pub struct Voices {
     loaded: bool,
     rx: Option<Receiver<Result<Library>>>,
     key: String,
+    region: String,
     error: String,
     delete: Option<String>,
     capture: Option<Capture>,
@@ -240,12 +245,13 @@ pub struct Voices {
 impl Voices {
     fn run(&mut self, cmd: Command, rt: &Runtime, c: &Config, ctx: egui::Context) {
         let key = c.key("soniox");
+        let api = api_url(c.soniox_region());
         let model = c.s("/soniox/tts_model").to_owned();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.error.clear();
         rt.spawn(async move {
-            let _ = tx.send(perform(API, cmd, key, model).await);
+            let _ = tx.send(perform(api, cmd, key, model).await);
             ctx.request_repaint();
         });
     }
@@ -256,9 +262,11 @@ impl Voices {
     }
     pub fn panel(&mut self, ui: &mut Ui, c: &mut Config, l: Lang, rt: &Runtime) {
         let key = c.key("soniox");
-        if self.key != key {
+        let region = c.soniox_region().to_owned();
+        if self.key != key || self.region != region {
             *self = Self {
                 key,
+                region,
                 ..Default::default()
             };
         }
@@ -848,5 +856,10 @@ mod tests {
         assert!(matches!(result.change,Change::Created(ref id) if id=="sample-id"));
         assert_eq!(result.rows[0].status, "ready");
         assert!(result.warning.is_empty());
+    }
+    #[test]
+    fn soniox_voice_api_follows_region() {
+        assert_eq!(api_url("us"), "https://api.soniox.com/v1");
+        assert_eq!(api_url("jp"), "https://api.jp.soniox.com/v1");
     }
 }

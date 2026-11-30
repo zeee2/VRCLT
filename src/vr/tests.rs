@@ -118,6 +118,10 @@ fn view() -> View {
         running: true,
         routes: [None, None],
         outputs: vec![],
+        history: Arc::new(crate::history::TranslationHistory::open(
+            std::env::temp_dir().join(format!("vrclt-test-{}.sqlite3", std::process::id())),
+        )),
+        review: None,
     }
 }
 fn approx(a: [f32; 3], b: [f32; 3]) {
@@ -133,6 +137,7 @@ fn frame() -> Frame {
         pointer: Pose::IDENTITY,
         trigger: false,
         grip: false,
+        stick: [0., 0.],
     }
 }
 fn hands() -> Hands {
@@ -350,7 +355,10 @@ fn dashboard_controls_hit_the_drawn_target_and_dispatch_on_release() {
             Command::Original => assert!(v.cfg.b("/overlay/show_source")),
             Command::Font(-1) => assert_eq!(v.cfg.n("/overlay/font_size", 0.), 26.),
             Command::Font(1) => assert_eq!(v.cfg.n("/overlay/font_size", 0.), 27.),
-            Command::Scale(-1) => assert_eq!(v.cfg.n("/overlay/width_m", 0.), 0.85),
+            Command::Scale(-1) => {
+                assert_eq!(v.cfg.n("/overlay/width_m", 0.), 0.55);
+                assert!((v.cfg.n("/overlay/height_m", 0.) - 0.20625).abs() < 1e-6);
+            }
             _ => assert!((v.cfg.n("/overlay/height_m", 0.) - 0.225).abs() < 1e-6),
         }
     }
@@ -454,6 +462,14 @@ fn every_panel_label_draws_its_han_characters_with_one_font() {
             routes: [None, None],
             outputs: vec![],
             cable: crate::setup::Cable::Ready,
+            history: Arc::new(crate::history::TranslationHistory::open(
+                std::env::temp_dir().join(format!(
+                    "vrclt-han-test-{}-{:?}.sqlite3",
+                    std::process::id(),
+                    lang as u8
+                )),
+            )),
+            review: None,
         };
         let mut labels = 0;
         for layout in [
@@ -520,6 +536,10 @@ fn export_headset_previews() -> Result<()> {
             routes: [None, None],
             outputs: vec![],
             cable: crate::setup::Cable::Ready,
+            history: Arc::new(crate::history::TranslationHistory::open(
+                std::env::temp_dir().join(format!("vrclt-test-{}.sqlite3", std::process::id())),
+            )),
+            review: None,
         };
         let watch = wrist::Layout::build(&menu, &view, lang);
         let dash = dashboard::layout(&menu, &view, lang);

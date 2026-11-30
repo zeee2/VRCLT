@@ -1,0 +1,6 @@
+SQLite is in the public domain.
+
+https://www.sqlite.org/copyright.html
+
+The bundled SQLite library is compiled from the source distributed with
+libsqlite3-sys. It is used only for the local translation-history archive.

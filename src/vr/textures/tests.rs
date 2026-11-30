@@ -6,7 +6,7 @@ use crate::{
     vr::{Command, Menu, Session, View, dashboard, panel_ui::Renderer, table, wrist},
 };
 use eframe::egui::Color32;
-use std::{ffi::CString, thread, time::Duration};
+use std::{ffi::CString, sync::Arc, thread, time::Duration};
 
 // Run only against an existing SteamVR session, with private overlays never shown in the HMD.
 #[test]
@@ -43,6 +43,10 @@ fn steamvr_repeated_wrist_and_caption_frames() -> Result<()> {
         running: true,
         routes: [None, None],
         outputs: vec![],
+        history: Arc::new(crate::history::TranslationHistory::open(
+            std::env::temp_dir().join("vrclt-test-textures.sqlite3"),
+        )),
+        review: None,
     };
     let layout = wrist::Layout::build(&Menu::default(), &view, Lang::Ko);
     let painter = Renderer::default();

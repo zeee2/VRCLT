@@ -26,6 +26,8 @@ pub enum Command {
     Listen,
     Pick(String),
     More(i32),
+    HistoryPage(i32),
+    Engine(bool, &'static str),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MicStatus {
@@ -44,6 +46,7 @@ pub struct Menu {
     pub(super) mic_page: usize,
     pub(super) mic: MicStatus,
     pub(super) detected: Option<String>,
+    pub(super) history_page: usize,
     search: Option<Search>,
 }
 impl Default for Menu {
@@ -57,6 +60,7 @@ impl Default for Menu {
             mic_page: 0,
             mic: MicStatus::Ready,
             detected: None,
+            history_page: 0,
             search: None,
         }
     }
@@ -82,6 +86,9 @@ impl Menu {
                     }
                     if screen == Screen::Microphones && self.search.is_none() {
                         self.load(false);
+                    }
+                    if screen == Screen::History {
+                        self.history_page = 0;
                     }
                 }
             }
@@ -134,6 +141,12 @@ impl Menu {
             Command::Lane(0) => return Some(Action::ToggleTranslation),
             Command::Lane(1) => return Some(Action::ToggleSubtitles),
             Command::Lane(_) => {}
+            Command::HistoryPage(step) => {
+                self.history_page = self.history_page.saturating_add_signed(step as isize);
+            }
+            Command::Engine(inbound, engine) => {
+                return Some(Action::Engine(inbound, engine.into()));
+            }
             Command::Original => return Some(Action::CaptionDisplay(DisplayChange::Original)),
             Command::Font(step) => return Some(Action::CaptionDisplay(DisplayChange::Font(step))),
             Command::Scale(step) => {
@@ -192,6 +205,7 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     #[test]
     fn unavailable_voice_mode_opens_help_inside_each_overlay() {
         use crate::setup::Cable;
@@ -201,6 +215,10 @@ mod tests {
             routes: [None, None],
             running: true,
             cable: Cable::Missing,
+            history: Arc::new(crate::history::TranslationHistory::open(
+                std::env::temp_dir().join("vrclt-test-menu.sqlite3"),
+            )),
+            review: None,
         };
         let mut menu = Menu::default();
         for state in [Cable::Missing, Cable::Inactive, Cable::Unknown] {
@@ -239,6 +257,10 @@ mod tests {
             running: true,
             routes: [None, None],
             outputs: vec![],
+            history: Arc::new(crate::history::TranslationHistory::open(
+                std::env::temp_dir().join("vrclt-test-menu.sqlite3"),
+            )),
+            review: None,
         };
         let mut menu = Menu {
             screen: Screen::Microphones,

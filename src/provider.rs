@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream::FuturesOrdered};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -22,8 +22,10 @@ use tokio_tungstenite::{
 };
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const GEMINI: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
-const SONIOX: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
-const TTS: &str = "wss://tts-rt.soniox.com/tts-websocket";
+const SONIOX_US: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
+const SONIOX_JP: &str = "wss://stt-rt.jp.soniox.com/transcribe-websocket";
+const TTS_US: &str = "wss://tts-rt.soniox.com/tts-websocket";
+const TTS_JP: &str = "wss://tts-rt.jp.soniox.com/tts-websocket";
 fn message(v: Value) -> Message {
     Message::text(v.to_string())
 }
@@ -75,7 +77,11 @@ fn endpoint(c: &Config, p: &str) -> Result<String> {
             "wss://api.openai.com/v1/realtime/translations?model={}",
             c.s("/openai/model")
         )),
-        "soniox" => Ok(SONIOX.into()),
+        "soniox" => Ok(if c.soniox_region() == "jp" {
+            SONIOX_JP.into()
+        } else {
+            SONIOX_US.into()
+        }),
         "qwen" => {
             let base = c.s("/qwen/base_url");
             let id = c.s("/qwen/workspace_id");
@@ -121,6 +127,7 @@ fn setup(c: &Config, p: &str, inbound: bool, speak: bool) -> Result<Value> {
     } else {
         c.s("/outbound/glossary")
     };
+    let kagi = c.use_kagi(inbound);
     let dst = target(c, p, inbound);
     ensure!(!dst.is_empty(), "Select a target language");
     let src = lang(
@@ -177,15 +184,20 @@ fn setup(c: &Config, p: &str, inbound: bool, speak: bool) -> Result<Value> {
         }
         "soniox" => {
             let model = c.s("/soniox/model");
-            let mut s = json!({"model":model,"audio_format":"pcm_s16le","sample_rate":16000,"num_channels":1,"enable_language_identification":true,"enable_speaker_diarization":true,"enable_endpoint_detection":true,"max_endpoint_delay_ms":3000,"translation":{"type":"one_way","target_language":dst}});
+            let mut s = json!({"model":model,"audio_format":"pcm_s16le","sample_rate":16000,"num_channels":1,"enable_language_identification":true,"enable_speaker_diarization":true,"enable_endpoint_detection":true,"max_endpoint_delay_ms":3000});
+            if !kagi {
+                s["translation"] = json!({"type":"one_way","target_language":dst});
+            }
             if model == "stt-rt-v6" {
                 s["endpoint_sensitivity"] = json!(-0.3);
             }
-            let terms: Vec<_> = gloss(glossary)
-                .map(|(a, b)| json!({"source":a,"target":b}))
-                .collect();
-            if !terms.is_empty() {
-                s["context"] = json!({"translation_terms":terms});
+            if !kagi {
+                let terms: Vec<_> = gloss(glossary)
+                    .map(|(a, b)| json!({"source":a,"target":b}))
+                    .collect();
+                if !terms.is_empty() {
+                    s["context"] = json!({"translation_terms":terms});
+                }
             }
             Ok(s)
         }
@@ -287,6 +299,17 @@ fn check_event(v: &Value) -> Result<()> {
 pub async fn supervise(cfg: Config, lane: Arc<Lane>, speak: bool) {
     let p = cfg.engine(lane.inbound);
     let key = cfg.key(p);
+    let kagi_enabled = cfg.use_kagi(lane.inbound);
+    if kagi_enabled && cfg.key("kagi").is_empty() {
+        *lane.issue.lock() = "Kagi Translate API key is empty.".into();
+        lane.phase(Phase::Stopped);
+        return;
+    }
+    if p == "soniox" && !matches!(cfg.s("/soniox/region"), "us" | "jp") {
+        *lane.issue.lock() = "Invalid Soniox region. Select US or JP in Settings.".into();
+        lane.phase(Phase::Stopped);
+        return;
+    }
     let mut backoff = 1;
     let mut sent_voice = None;
     let (url, frame) =
@@ -331,20 +354,65 @@ pub async fn supervise(cfg: Config, lane: Arc<Lane>, speak: bool) {
             lane.issue.lock().clear();
             lane.phase(Phase::Live);
             let (tx, rx) = mpsc::channel(128);
-            let run = stream(&cfg, p, &lane, speak, &mut ws, tx, &mut sent_voice);
+            let (kagi_tx, kagi_rx) = if kagi_enabled {
+                let (tx, rx) = mpsc::channel(8);
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
+            };
+            let kagi_task = kagi_rx.map(|rx| {
+                let tts = speak.then(|| tx.clone());
+                tokio::spawn(kagi_turns(
+                    cfg.clone(),
+                    lane.clone(),
+                    cfg.key("kagi"),
+                    cfg.kagi_model().into(),
+                    if lane.inbound {
+                        String::new()
+                    } else {
+                        cfg.s("/outbound/glossary").into()
+                    },
+                    cfg.s(if lane.inbound {
+                        "/inbound/target_language"
+                    } else {
+                        "/outbound/target_language"
+                    })
+                    .into(),
+                    rx,
+                    tts,
+                ))
+            });
+            let run = stream(&cfg, p, &lane, speak, &mut ws, tx, kagi_tx, &mut sent_voice);
             if speak && p == "soniox" {
-                let speech_output = speech(&cfg, &lane, &key, rx, TTS);
+                let speech_output = speech(
+                    &cfg,
+                    &lane,
+                    &key,
+                    rx,
+                    if cfg.soniox_region() == "jp" {
+                        TTS_JP
+                    } else {
+                        TTS_US
+                    },
+                );
                 tokio::pin!(speech_output);
                 tokio::select! {
                     result = run => {
                         result?;
+                        if let Some(task) = kagi_task {
+                            timeout(Duration::from_secs(20), task).await??;
+                        }
                         timeout(Duration::from_secs(8),speech_output).await??;
                         Ok(())
                     }
                     result = &mut speech_output => result
                 }
             } else {
-                run.await
+                run.await?;
+                if let Some(task) = kagi_task {
+                    timeout(Duration::from_secs(20), task).await??;
+                }
+                Ok(())
             }
         }
         .await;
@@ -439,6 +507,16 @@ struct Turn {
     audio: Option<SentAudio>,
     last_seq: u64,
     tts_open: bool,
+    kagi: Option<mpsc::Sender<KagiTurn>>,
+    kagi_text: String,
+    kagi_language: String,
+    kagi_speaker: String,
+}
+#[derive(Clone)]
+struct KagiTurn {
+    source: String,
+    language: String,
+    speaker: String,
 }
 fn remember(v: &mut VecDeque<(String, String)>, id: &str, s: String) {
     if let Some(e) = v.iter_mut().find(|e| e.0 == id) {
@@ -457,6 +535,21 @@ fn lookup<'a>(v: &'a VecDeque<(String, String)>, id: &str) -> &'a str {
         .unwrap_or("")
 }
 impl Turn {
+    fn flush_kagi(&mut self, l: &Lane) {
+        let text = std::mem::take(&mut self.kagi_text);
+        if !text.trim().is_empty()
+            && let Some(sender) = &self.kagi
+        {
+            l.seal_source_turn(&self.kagi_speaker, &self.kagi_language);
+            let _ = sender.try_send(KagiTurn {
+                source: text,
+                language: self.kagi_language.clone(),
+                speaker: self.kagi_speaker.clone(),
+            });
+        }
+        self.kagi_language.clear();
+        self.kagi_speaker.clear();
+    }
     fn update(
         &mut self,
         p: &str,
@@ -537,9 +630,18 @@ impl Turn {
                         continue;
                     }
                     self.pending.clear();
-                    drafts.clear();
-                    draft_sources.clear();
-                    confirmed.push(CaptionEvent::End);
+                    if self.kagi.is_some() {
+                        l.soniox_response(
+                            std::mem::take(&mut confirmed),
+                            std::mem::take(&mut drafts),
+                        );
+                        draft_sources.clear();
+                        self.flush_kagi(l);
+                    } else {
+                        drafts.clear();
+                        draft_sources.clear();
+                        confirmed.push(CaptionEvent::End);
+                    }
                     if self.tts_open {
                         tts.try_send(None)?;
                         self.tts_open = false;
@@ -592,6 +694,15 @@ impl Turn {
                     if !sources.contains(&pair) && sources.len() < 64 {
                         sources.push(pair);
                     }
+                    if stable && self.kagi.is_some() {
+                        if self.kagi_speaker.is_empty() {
+                            self.kagi_speaker = who.clone();
+                        }
+                        if self.kagi_language.is_empty() {
+                            self.kagi_language = language.into();
+                        }
+                        self.kagi_text.push_str(s);
+                    }
                 } else if !self
                     .pending
                     .iter()
@@ -637,6 +748,9 @@ impl Turn {
             }
             if v["tokens"].is_array() || v["finished"] == true {
                 l.soniox_response(confirmed, drafts);
+            }
+            if v["finished"] == true {
+                self.flush_kagi(l);
             }
             return Ok(v["finished"] == true);
         }
@@ -728,6 +842,7 @@ async fn stream(
     speak: bool,
     ws: &mut Socket,
     tts: mpsc::Sender<Option<String>>,
+    kagi: Option<mpsc::Sender<KagiTurn>>,
     sent_voice: &mut Option<Instant>,
 ) -> Result<()> {
     let duration =
@@ -754,6 +869,7 @@ async fn stream(
     let mut turn = Turn {
         speaker_ids: c.speaker_ids(p),
         audio: (p == "soniox").then(SentAudio::default),
+        kagi,
         ..Default::default()
     };
     let turn_end = Duration::from_secs_f64(
@@ -852,6 +968,83 @@ async fn stream(
         }
     }
 }
+async fn kagi_turns(
+    _c: Config,
+    l: Arc<Lane>,
+    key: String,
+    model: String,
+    glossary: String,
+    target: String,
+    mut rx: mpsc::Receiver<KagiTurn>,
+    tts: Option<mpsc::Sender<Option<String>>>,
+) {
+    let client = crate::kagi::Kagi::new(&key, &model).map(Arc::new);
+    let context = crate::kagi::context(&glossary);
+    let mut pending: FuturesOrdered<tokio::task::JoinHandle<(KagiTurn, Result<String>)>> =
+        FuturesOrdered::new();
+    loop {
+        tokio::select! {
+            item = rx.recv(), if pending.len() < 2 => {
+                let Some(turn) = item else { break };
+                let client = client.clone();
+                let target = target.clone();
+                let context = context.clone();
+                pending.push_back(tokio::task::spawn_blocking(move || {
+                    let result = match client {
+                        Some(client) => client.translate(
+                            &turn.source,
+                            &turn.language,
+                            &target,
+                            &context,
+                        ),
+                        None => Err(anyhow!("Kagi Translate API key is empty.")),
+                    };
+                    (turn, result)
+                }));
+            }
+            Some(joined) = pending.next() => {
+                if !publish_kagi(&l, &tts, joined).await {
+                    break;
+                }
+            }
+        }
+        if !l.alive() {
+            break;
+        }
+    }
+    while let Some(joined) = pending.next().await {
+        if !publish_kagi(&l, &tts, joined).await {
+            break;
+        }
+    }
+}
+
+async fn publish_kagi(
+    l: &Lane,
+    tts: &Option<mpsc::Sender<Option<String>>>,
+    joined: Result<(KagiTurn, Result<String>), tokio::task::JoinError>,
+) -> bool {
+    let Ok((turn, result)) = joined else {
+        return false;
+    };
+    match result {
+        Ok(text) if !text.trim().is_empty() => {
+            l.issue.lock().clear();
+            l.kagi_translation(&turn.source, &text, &turn.speaker, &turn.language);
+            if let Some(tts) = tts {
+                let _ = tts.try_send(Some(text));
+                let _ = tts.try_send(None);
+            }
+        }
+        Ok(_) => l.kagi_failed(&turn.speaker),
+        Err(error) => {
+            *l.issue.lock() = format!("Kagi: {error:#}");
+            l.kagi_failed(&turn.speaker);
+        }
+    }
+    l.alive()
+}
+
 async fn speech(
     c: &Config,
     l: &Lane,
@@ -922,7 +1115,7 @@ mod tests {
     #[test]
     fn vr_revises_only_the_live_suffix_and_prioritizes_the_latest_translation() {
         use crate::{captions::recent, labels::Lang};
-        let lane = Lane::new(true, 16000, true, Default::default(), None);
+        let lane = Lane::new(true, 16000, true, Default::default(), None, None);
         let (tx, mut rx) = mpsc::channel(16);
         let mut turn = Turn::default();
         let mut feed = |tokens: Vec<Value>| {
@@ -964,7 +1157,7 @@ mod tests {
 
     #[test]
     fn captions_follow_source_order_and_do_not_guess_speakers() {
-        let lane = Lane::new(true, 16000, true, Default::default(), None);
+        let lane = Lane::new(true, 16000, true, Default::default(), None, None);
         let (tx, _rx) = mpsc::channel(4);
         let mut turn = Turn::default();
         for (source, who, words) in [
@@ -995,6 +1188,38 @@ mod tests {
         );
     }
     #[test]
+    fn kagi_backend_seals_the_source_turn_until_its_translation_arrives() {
+        let lane = Lane::new(false, 16000, true, Default::default(), None, None);
+        let (tx, mut rx) = mpsc::channel(4);
+        let (tts, _tts_rx) = mpsc::channel(4);
+        let mut turn = Turn {
+            kagi: Some(tx),
+            ..Default::default()
+        };
+        turn.update(
+            "soniox",
+            &json!({"tokens":[
+                {"is_final":true,"text":"Hello","language":"en","speaker":"1",
+                 "translation_status":"original","start_ms":0,"end_ms":100},
+                {"is_final":true,"text":"<end>"}
+            ]}),
+            &lane,
+            false,
+            &tts,
+        )
+        .unwrap();
+        let queued = rx.try_recv().unwrap();
+        assert_eq!(queued.source, "Hello");
+        assert_eq!(queued.language, "en");
+        assert!(lane.captions.lock().pending[0].sealed);
+        lane.kagi_translation("Hello", "안녕", "1", "en");
+        let captions = lane.captions.lock();
+        assert!(captions.pending.is_empty());
+        assert_eq!(captions.history.back().unwrap().caption.text, "안녕");
+        assert_eq!(captions.history.back().unwrap().caption.speaker, "1");
+    }
+
+    #[test]
     fn shows_only_engine_supplied_speaker_ids() {
         let mut cfg = Config::default();
         assert!(cfg.speaker_ids("soniox") && cfg.speaker_ids("qwen"));
@@ -1008,7 +1233,7 @@ mod tests {
             ("openai", false),
             ("gemini", false),
         ] {
-            let lane = Lane::new(true, 16000, true, Default::default(), None);
+            let lane = Lane::new(true, 16000, true, Default::default(), None, None);
             let mut turn = Turn {
                 speaker_ids: enabled,
                 ..Default::default()
@@ -1081,13 +1306,13 @@ mod tests {
                 }
             });
             let c = Config::default();
-            let lane = Lane::new(false, 16000, true, Default::default(), None);
+            let lane = Lane::new(false, 16000, true, Default::default(), None, None);
             let mut socket = connect(&url, provider, "fixture").await.unwrap();
             lane.input.push(&[3, 4, 5, 6]);
             let (tx, mut rx) = mpsc::channel(8);
             timeout(
                 Duration::from_secs(2),
-                stream(&c, provider, &lane, true, &mut socket, tx, &mut None),
+                stream(&c, provider, &lane, true, &mut socket, tx, None, &mut None),
             )
             .await
             .unwrap()
@@ -1125,7 +1350,7 @@ mod tests {
                 ws.send(message(v)).await.unwrap();
             }
         });
-        let lane = Lane::new(false, 16000, true, Default::default(), None);
+        let lane = Lane::new(false, 16000, true, Default::default(), None, None);
         let (tx, rx) = mpsc::channel(8);
         tx.send(Some("hello".into())).await.unwrap();
         tx.send(None).await.unwrap();
@@ -1142,7 +1367,7 @@ mod tests {
     }
     #[test]
     fn soniox_matches_delayed_translations_to_spoken_languages_and_accepts_real_repetitions() {
-        let lane = Lane::new(true, 16000, true, Default::default(), None);
+        let lane = Lane::new(true, 16000, true, Default::default(), None, None);
         let (tx, _rx) = mpsc::channel(16);
         let mut turn = Turn::default();
         let sources = json!({"tokens":[
@@ -1175,7 +1400,7 @@ mod tests {
     }
     #[test]
     fn soniox_drops_silent_and_replayed_turns_before_caption_and_voice_output() {
-        let lane = Lane::new(true, 16000, true, Default::default(), None);
+        let lane = Lane::new(true, 16000, true, Default::default(), None, None);
         let (tx, mut rx) = mpsc::channel(16);
         let mut audio = SentAudio::default();
         let audible = 300_i16.to_le_bytes().repeat(8000);
@@ -1228,7 +1453,7 @@ mod tests {
     async fn silence_after_turn_cutoff_emits_padding_and_no_buffered_noise() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("ws://{}", listener.local_addr().unwrap());
-        let lane = Lane::new(true, 16000, true, Default::default(), None);
+        let lane = Lane::new(true, 16000, true, Default::default(), None, None);
         let server = async {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -1250,7 +1475,7 @@ mod tests {
             *lane.last_voice.lock() = Some(Instant::now());
             lane.input.push(&[1, 2]);
             let (tx, _rx) = mpsc::channel(4);
-            stream(&c, "soniox", &lane, false, &mut ws, tx, &mut None)
+            stream(&c, "soniox", &lane, false, &mut ws, tx, None, &mut None)
                 .await
                 .unwrap();
         };
@@ -1313,7 +1538,7 @@ mod tests {
         let bytes = std::fs::read(
             std::env::var_os("VRCLT_MIXED_PCM").context("Missing synthetic fixture")?,
         )?;
-        let lane = Arc::new(Lane::new(true, 16000, true, Default::default(), None));
+        let lane = Arc::new(Lane::new(true, 16000, true, Default::default(), None, None));
         use std::sync::atomic::Ordering::Relaxed;
         lane.speech_filter
             .store(cfg.b("/inbound/speech_filter"), Relaxed);

@@ -128,6 +128,55 @@ impl Row {
     }
 }
 
+pub fn recent_pair(
+    outbound: Option<&Lane>,
+    inbound: Option<&Lane>,
+    lang: Lang,
+    count: usize,
+    seconds: f64,
+    source: bool,
+) -> Vec<Row> {
+    let mut visible = Vec::new();
+    for (lane, out) in [(outbound, true), (inbound, false)] {
+        let Some(lane) = lane else { continue };
+        let transcript = lane.captions.lock();
+        let pending = transcript
+            .overlay_draft
+            .as_ref()
+            .unwrap_or(&transcript.pending);
+        for (at, c, partial, expects_translation) in transcript
+            .history
+            .iter()
+            .map(|r| (r.body_changed, &r.caption, false, r.expects_translation))
+            .chain(
+                pending
+                    .iter()
+                    .map(|r| (r.body_changed, &r.caption, true, r.expects_translation)),
+            )
+        {
+            if at.elapsed().as_secs_f64() >= seconds {
+                continue;
+            }
+            if out {
+                // Only a confirmed translation belongs to "my voice".
+                if partial || c.text.trim().is_empty() {
+                    continue;
+                }
+            } else if c.text.trim().is_empty()
+                && (c.source.trim().is_empty() || (!source && expects_translation))
+            {
+                continue;
+            }
+            visible.push((at, partial, Row::new(c, lang, source, partial, out)));
+        }
+    }
+    visible.sort_by_key(|r| r.0);
+    let limit = count + usize::from(visible.iter().any(|r| r.1));
+    let skip = visible.len().saturating_sub(limit);
+    visible.into_iter().skip(skip).map(|r| r.2).collect()
+}
+
+#[cfg(test)]
 pub fn recent(lane: &Lane, lang: Lang, count: usize, seconds: f64, source: bool) -> Vec<Row> {
     let transcript = lane.captions.lock();
     let pending = transcript
@@ -368,7 +417,7 @@ mod tests {
     }
     #[test]
     fn scrolls_recent_turns_with_stable_colors_and_live_tail() {
-        let lane = Lane::new(true, 16000, true, Default::default(), None);
+        let lane = Lane::new(true, 16000, true, Default::default(), None, None);
         for (who, words) in [
             ("2", "old"),
             ("1", "첫 번째"),

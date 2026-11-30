@@ -34,6 +34,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use wrist::Screen;
 
 type Routes = [Option<Arc<Lane>>; 2];
 struct View {
@@ -42,6 +43,8 @@ struct View {
     outputs: Vec<String>,
     routes: Routes,
     running: bool,
+    history: Arc<crate::history::TranslationHistory>,
+    review: Option<Arc<crate::review::Review>>,
 }
 #[derive(Clone, Copy, Debug)]
 pub enum DisplayChange {
@@ -61,7 +64,7 @@ impl DisplayChange {
                     .into()
             }
             Self::Scale(step) => {
-                let width = cfg.n("/overlay/width_m", 0.9).clamp(0.45, 1.6);
+                let width = cfg.n("/overlay/width_m", 0.6).clamp(0.45, 1.6);
                 let next = ((width * 100.).round() + f64::from(step) * 5.).clamp(45., 160.) / 100.;
                 let height = (cfg.n("/overlay/height_m", 0.225) * next / width).clamp(0.10, 0.60);
                 cfg.data["overlay"]["width_m"] = next.into();
@@ -96,6 +99,10 @@ pub fn creation_settings_changed(old: &Config, new: &Config) -> bool {
             "/overlay/tilt_deg",
             "/overlay/below_m",
             "/overlay/distance_m",
+            "/overlay/width_m",
+            "/overlay/height_m",
+            "/review/enabled",
+            "/review/width_m",
         ]
         .iter()
         .any(|path| old.data.pointer(path) != new.data.pointer(path))
@@ -107,6 +114,8 @@ impl Vr {
         running: bool,
         outputs: Vec<String>,
         cable: crate::setup::Cable,
+        history: Arc<crate::history::TranslationHistory>,
+        review: Option<Arc<crate::review::Review>>,
         tx: Sender<Action>,
         ctx: Context,
     ) -> Option<Self> {
@@ -115,6 +124,7 @@ impl Vr {
                 "/wrist_ui/enabled",
                 "/steamvr/dashboard_panel",
                 "/overlay/enabled",
+                "/review/enabled",
             ]
             .iter()
             .any(|k| cfg.b(k));
@@ -128,6 +138,8 @@ impl Vr {
             outputs,
             routes,
             running,
+            history,
+            review,
         })));
         let alive = Arc::new(AtomicBool::new(true));
         let (state2, alive2) = (state.clone(), alive.clone());
@@ -175,6 +187,8 @@ impl Vr {
         running: bool,
         outputs: Vec<String>,
         cable: crate::setup::Cable,
+        history: Arc<crate::history::TranslationHistory>,
+        review: Option<Arc<crate::review::Review>>,
     ) {
         *self.state.lock() = Arc::new(View {
             cfg,
@@ -182,6 +196,8 @@ impl Vr {
             outputs,
             routes,
             running,
+            history,
+            review,
         });
         self.worker.unpark();
     }
@@ -375,6 +391,7 @@ fn render(
         }
         let mut wrist = 0;
         let mut sub = 0;
+        let mut review_panel = 0;
         let mut dash = 0;
         let mut thumb = 0;
         let (mut laser, mut dot) = (0, 0);
@@ -397,8 +414,23 @@ fn render(
             create(c"vrclt.rust.captions", &mut sub)?;
             check(ov.SetOverlayWidthInMeters.unwrap()(
                 sub,
-                c.n("/overlay/width_m", 0.9).clamp(0.45, 1.6) as f32,
+                c.n("/overlay/width_m", 0.6).clamp(0.45, 1.6) as f32,
             ))?;
+        }
+        if c.b("/review/enabled") {
+            create(c"vrclt.rust.review", &mut review_panel)?;
+            check(ov.SetOverlayWidthInMeters.unwrap()(
+                review_panel,
+                c.n("/review/width_m", 0.55).clamp(0.35, 0.8) as f32,
+            ))?;
+            check(ov.SetOverlaySortOrder.unwrap()(review_panel, 300))?;
+            let pose = Pose::pitch(-8.).at([0., -0.04, -0.62]);
+            check(ov.SetOverlayTransformTrackedDeviceRelative.unwrap()(
+                review_panel,
+                0,
+                &mut openvr_sys::HmdMatrix34_t { m: pose.0 },
+            ))?;
+            check(ov.HideOverlay.unwrap()(review_panel))?;
         }
         if c.b("/steamvr/dashboard_panel") {
             check(ov.CreateDashboardOverlay.unwrap()(
@@ -415,7 +447,7 @@ fn render(
         }
         let left = c.s("/wrist_ui/hand") != "right";
         let role = if left { 1 } else { 2 };
-        let marks = if wrist != 0 || sub != 0 {
+        let marks = if wrist != 0 || sub != 0 || review_panel != 0 {
             create(c"vrclt.rust.pointer", &mut laser)?;
             create(c"vrclt.rust.cursor", &mut dot)?;
             Some((
@@ -455,11 +487,16 @@ fn render(
         let mut last_caption = Vec::new();
         let mut caption_visible = false;
         let mut last_font = 0.;
-        let mut last_width = c.n("/overlay/width_m", 0.9).clamp(0.45, 1.6) as f32;
+        let mut last_width = c.n("/overlay/width_m", 0.6).clamp(0.45, 1.6) as f32;
         let mut last_height = 0;
-        let renderer = (sub != 0).then(crate::captions::TextRenderer::for_headset);
+        let renderer =
+            (sub != 0 || review_panel != 0).then(crate::captions::TextRenderer::for_headset);
         let mut buffer = Vec::new();
         let mut img = Vec::new();
+        let mut last_review: Option<String> = None;
+        let mut review_visible = false;
+        let mut last_review_gesture: Option<f32> = None;
+        let mut last_history_gesture: Option<f32> = None;
         let caption_thread = Arc::new(thread::current());
         let background = eframe::egui::Color32::from_rgba_unmultiplied(10, 10, 12, 185);
         let background_rgba = background.to_srgba_unmultiplied();
@@ -511,10 +548,10 @@ fn render(
                 .as_ref()
                 .is_some_and(|old| Arc::ptr_eq(old, &view));
             if view_changed {
-                if sub != 0
-                    && let Some(lane) = &view.routes[1]
-                {
-                    lane.wake_vr_on_caption(&caption_thread);
+                if sub != 0 {
+                    for lane in view.routes.iter().flatten() {
+                        lane.wake_vr_on_caption(&caption_thread);
+                    }
                 }
                 let config_size = Size::configured(c);
                 if saved_size != config_size {
@@ -581,6 +618,40 @@ fn render(
             } else {
                 pointer::Tracking::default()
             };
+            if let Some(review) = &view.review
+                && let Some(prompt) = review.snapshot()
+            {
+                if let Some(frame) = sample.input {
+                    let y = frame.stick[1];
+                    let gesture = (y.abs() > 0.6).then_some(y.signum());
+                    if frame.trigger && gesture.is_some() && gesture != last_review_gesture {
+                        review.decide(&prompt.id, y > 0.);
+                        last_review_gesture = gesture;
+                    }
+                    if !frame.trigger || y.abs() < 0.3 {
+                        last_review_gesture = None;
+                    }
+                }
+            } else {
+                last_review_gesture = None;
+            }
+            if menu.screen == Screen::History
+                && let Some(frame) = sample.input
+            {
+                let y = frame.stick[1];
+                let gesture = (y.abs() > 0.6).then_some(y.signum());
+                if gesture != last_history_gesture {
+                    if let Some(direction) = gesture {
+                        menu.history_page = menu
+                            .history_page
+                            .saturating_add_signed(if direction < 0. { 1 } else { -1 });
+                        menu.dirty = true;
+                    }
+                    last_history_gesture = gesture;
+                }
+            } else {
+                last_history_gesture = None;
+            }
             let feedback = hands.tick(sample.input, menu.edit, &layout, wrist_width);
             let clicked = feedback.click.is_some();
             if let Some(placement) = feedback.placed {
@@ -612,18 +683,16 @@ fn render(
                     last_sub = Some(hands.captions);
                 }
                 let editing = menu.edit == Some(Panel::Captions);
-                let value = view.routes[1]
-                    .as_ref()
-                    .map(|lane| {
-                        crate::captions::recent(
-                            lane,
-                            l,
-                            c.n("/overlay/lines", 3.).clamp(1., 80.) as usize,
-                            c.n("/overlay/display_sec", 7.),
-                            c.b("/overlay/show_source"),
-                        )
-                    })
-                    .unwrap_or_default();
+                let value = crate::captions::recent_pair(
+                    view.routes[0]
+                        .as_deref()
+                        .filter(|_| c.b("/dashboard/subtitles_on")),
+                    view.routes[1].as_deref(),
+                    l,
+                    c.n("/overlay/lines", 3.).clamp(1., 80.) as usize,
+                    c.n("/overlay/display_sec", 7.),
+                    c.b("/overlay/show_source"),
+                );
                 let font = c.n("/overlay/font_size", 27.).clamp(18., 72.) as f32;
                 let width = hands.size.width;
                 if width != last_width {
@@ -676,6 +745,72 @@ fn render(
                     last_font = font;
                     last_height = height;
                     last_edit = editing;
+                }
+            }
+            if review_panel != 0 {
+                let prompt = view.review.as_ref().and_then(|review| review.snapshot());
+                let key = prompt.as_ref().map(|prompt| prompt.id.clone());
+                if key != last_review {
+                    if let (Some(renderer), Some(prompt)) = (renderer.as_ref(), prompt.as_ref()) {
+                        let width = W;
+                        let height = 520;
+                        let rows = [crate::captions::Row::new(
+                            &Caption {
+                                text: format!(
+                                    "{}\n{}\n\n{}\n{}\n\n{}\n{}",
+                                    l.t("원문", "Original", "原文", "原文"),
+                                    prompt.original,
+                                    l.t("보낼 번역", "Outgoing", "送信する訳文", "发送译文"),
+                                    prompt.translated,
+                                    l.t("역번역", "Back-translation", "逆翻訳", "回译"),
+                                    if !prompt.error.is_empty() {
+                                        l.t(
+                                            "역번역 실패 · 전송할 수 없습니다",
+                                            "Back-translation failed · cannot send",
+                                            "逆翻訳に失敗 · 送信できません",
+                                            "回译失败 · 无法发送",
+                                        )
+                                    } else if prompt.reverse.trim().is_empty() {
+                                        l.t(
+                                            "역번역 준비 중…",
+                                            "Preparing back-translation…",
+                                            "逆翻訳を準備中…",
+                                            "正在准备回译…",
+                                        )
+                                    } else {
+                                        prompt.reverse.as_str()
+                                    }
+                                ),
+                                ..Default::default()
+                            },
+                            l,
+                            false,
+                            false,
+                            false,
+                        )];
+                        buffer.resize(width * height, background);
+                        buffer.fill(background);
+                        renderer.draw(
+                            &rows,
+                            width,
+                            height,
+                            20. * CAPTION_DENSITY as f32,
+                            &mut buffer,
+                        );
+                        img.resize(width * height * 4, 0);
+                        for (dst, &pixel) in img.chunks_exact_mut(4).zip(&buffer) {
+                            dst.copy_from_slice(&caption_rgba(pixel, background, background_rgba));
+                        }
+                        textures.upload(review_panel, &img, width as u32, height as u32)?;
+                        if !review_visible {
+                            check(ov.ShowOverlay.unwrap()(review_panel))?;
+                            review_visible = true;
+                        }
+                    } else if review_visible {
+                        check(ov.HideOverlay.unwrap()(review_panel))?;
+                        review_visible = false;
+                    }
+                    last_review = key;
                 }
             }
             if menu.dirty || view_changed {
@@ -787,7 +922,7 @@ fn render(
                 attached = visible_hand;
             }
             let tracking = attached.is_some() || menu.edit.is_some() && !dashboard;
-            let live_captions = sub != 0 && view.routes[1].is_some();
+            let live_captions = sub != 0 && view.routes.iter().any(Option::is_some);
             if tracking && !live_captions {
                 // Sample the hands at the headset cadence while the wrist UI or placement tool is in use.
                 if !ov
@@ -807,7 +942,7 @@ fn render(
                 thread::park_timeout(cadence.saturating_sub(tick_start.elapsed()));
             }
         }
-        for h in [dot, laser, thumb, dash, wrist, sub]
+        for h in [dot, laser, thumb, dash, wrist, sub, review_panel]
             .into_iter()
             .filter(|&h| h != 0)
         {

@@ -117,6 +117,16 @@ fn title(screen: Screen, l: Lang) -> &'static str {
         ),
         Screen::Settings => l.t("설정", "Settings", "設定", "设置"),
         Screen::Voice { .. } => l.voice_output(),
+        Screen::History => l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"),
+        Screen::Engines { inbound: false } => l.t(
+            "내 말 번역 엔진",
+            "Voice engine",
+            "自分の翻訳エンジン",
+            "语音翻译引擎",
+        ),
+        Screen::Engines { inbound: true } => {
+            l.t("자막 엔진", "Caption engine", "字幕エンジン", "字幕引擎")
+        }
     }
 }
 

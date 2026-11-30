@@ -4,9 +4,11 @@ mod updates;
 use crate::{
     audio,
     config::{Config, ENGINES},
+    history::{HistoryLine, TranslationHistory},
     labels::{LANGUAGES, Lang, engine_name, lang_name},
     osc::{self, Action},
     platform,
+    review::Review,
     runtime::{Caption, Phase, Route},
     setup::Cable,
     theme::*,
@@ -28,6 +30,7 @@ use tray_icon::{MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Live,
+    History,
     Setup(usize),
 }
 pub struct Studio {
@@ -50,6 +53,16 @@ pub struct Studio {
     tx: Sender<Action>,
     osc: Option<JoinHandle<()>>,
     chatbox: Option<osc::Chatbox>,
+    review: Option<Arc<Review>>,
+    history: Arc<TranslationHistory>,
+    history_day: String,
+    history_lines: Vec<HistoryLine>,
+    history_days: Vec<String>,
+    history_more: bool,
+    history_sequence: u64,
+    history_error: String,
+    settings_search: String,
+    focus_settings_search: bool,
     devices_rx: Option<Receiver<anyhow::Result<crate::setup::Environment>>>,
     devices: crate::setup::Environment,
     devices_ready: bool,
@@ -150,6 +163,16 @@ impl Studio {
             tx,
             osc: None,
             chatbox: None,
+            review: None,
+            history: Arc::new(TranslationHistory::default()),
+            history_day: String::new(),
+            history_lines: Vec::new(),
+            history_days: Vec::new(),
+            history_more: false,
+            history_sequence: 0,
+            history_error: String::new(),
+            settings_search: String::new(),
+            focus_settings_search: false,
             devices_rx: None,
             devices: Default::default(),
             devices_ready: false,
@@ -203,11 +226,34 @@ impl Studio {
         }
     }
     fn setup_page(&mut self, n: usize) {
-        if self.page == Page::Live {
+        if !matches!(self.page, Page::Setup(_)) {
             self.flush_volume();
             self.draft = self.cfg.clone();
         }
         self.page = Page::Setup(n);
+    }
+    fn apply_settings_search(&mut self) {
+        let query = self.settings_search.trim().to_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        let page = if [
+            "kagi", "gemini", "soniox", "qwen", "openai", "api", "key", "키", "엔진",
+        ]
+        .iter()
+        .any(|word| query.contains(word))
+        {
+            1
+        } else if ["mic", "마이크", "device", "cable", "audio", "장치", "음성"]
+            .iter()
+            .any(|word| query.contains(word))
+        {
+            2
+        } else {
+            0
+        };
+        self.setup_page(page);
+        self.error.clear();
     }
     fn volume(&self) -> i32 {
         self.pending_volume
@@ -293,12 +339,38 @@ impl Studio {
                 .into(),
             ));
         }
+        let chatbox_review = c.translation_active(false)
+            && c.b("/review/enabled")
+            && cable.text_only(c)
+            && (c.s("/app/mode") == "vrchat" || c.b("/outbound/chatbox"));
+        if chatbox_review && c.key("kagi").is_empty() {
+            return Err((1, format!("Kagi Translate  —  {}", l.key_needed())));
+        }
         for i in [false, true] {
             if c.translation_active(i) {
                 let p = c.engine(i);
                 let key = c.key(p);
                 if key.is_empty() || key.contains("://") {
                     return Err((1, format!("{}  —  {}", engine_name(p), l.key_needed())));
+                }
+                if c.use_kagi(i) && c.key("kagi").is_empty() {
+                    return Err((1, format!("Kagi Translate  —  {}", l.key_needed())));
+                }
+                if p == "qwen"
+                    && c.s("/qwen/base_url").is_empty()
+                    && c.s("/qwen/endpoint") != "beijing"
+                    && c.s("/qwen/workspace_id").is_empty()
+                {
+                    return Err((
+                        1,
+                        l.t(
+                            "Qwen workspace ID가 필요합니다.",
+                            "A Qwen workspace ID is required.",
+                            "Qwen ワークスペース ID が必要です。",
+                            "需要 Qwen 工作区 ID。",
+                        )
+                        .into(),
+                    ));
                 }
             }
         }
@@ -339,6 +411,9 @@ impl Studio {
         }
         self.hotkeys.take();
         self.chatbox.take();
+        if let Some(review) = self.review.take() {
+            review.invalidate();
+        }
         self.held = false;
         self.osc_health = Arc::default();
         self.running = false;
@@ -384,6 +459,8 @@ impl Studio {
             self.running,
             self.devices.outputs.clone(),
             self.cable(),
+            self.history.clone(),
+            self.review.clone(),
             self.tx.clone(),
             ctx.clone(),
         );
@@ -397,23 +474,39 @@ impl Studio {
         } else {
             "/outbound/enabled"
         });
-        let mut captions = None;
+        let mut review = None;
         let cable = self.cable();
         if !inbound {
-            if self.running
+            let text_only = cable.text_only(&self.cfg);
+            let wants_chatbox = self.running
                 && enabled
                 && (self.cfg.b("/outbound/chatbox")
-                    || (self.cfg.s("/app/mode") == "vrchat" && cable.text_only(&self.cfg)))
-            {
+                    || (self.cfg.s("/app/mode") == "vrchat" && text_only));
+            if wants_chatbox {
                 let mut chat_cfg = self.cfg.clone();
-                chat_cfg.data["outbound"]["text_only"] = cable.text_only(&self.cfg).into();
+                chat_cfg.data["outbound"]["text_only"] = text_only.into();
+                let key = self.cfg.key("kagi");
+                let model = self.cfg.kagi_model().to_owned();
+                let target = self.cfg.s("/outbound/target_language").to_owned();
+                let review_enabled = text_only && self.cfg.b("/review/enabled");
                 let chat = self
                     .chatbox
                     .get_or_insert_with(|| osc::Chatbox::start(self.rt.handle(), &chat_cfg));
-                chat.sync(&chat_cfg, self.lang);
-                captions = Some(chat.captions.clone());
+                let reviewer = self.review.get_or_insert_with(|| {
+                    Arc::new(Review::new(
+                        review_enabled,
+                        key.clone(),
+                        model.clone(),
+                        target.clone(),
+                        chat.approved(),
+                        Some(ctx.clone()),
+                    ))
+                });
+                reviewer.configure(review_enabled, key, model, target);
+                review = Some(reviewer.clone());
             } else {
                 self.chatbox.take();
+                self.review = None;
             }
         }
         if self.running
@@ -427,7 +520,8 @@ impl Studio {
                 route,
                 ctx.clone(),
                 self.echo.clone(),
-                captions,
+                review,
+                Some(self.history.clone()),
             ));
         }
         self.update_vr();
@@ -442,6 +536,8 @@ impl Studio {
                 self.running,
                 self.devices.outputs.clone(),
                 self.cable(),
+                self.history.clone(),
+                self.review.clone(),
             );
         }
     }
@@ -458,6 +554,11 @@ impl Studio {
                 if let Some(draft) = self.draft.data.pointer_mut(path) {
                     *draft = self.cfg.data.pointer(path).unwrap().clone();
                 }
+            }
+            if path.contains("language")
+                && let Some(review) = &self.review
+            {
+                review.invalidate();
             }
             self.route(i, ctx);
         }
@@ -695,6 +796,12 @@ impl Studio {
                                 "表示言語",
                                 "界面语言",
                             ));
+                        if ui
+                            .button(l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"))
+                            .clicked()
+                        {
+                            self.page = Page::History;
+                        }
                         let label = match &self.updates.status {
                             crate::update::Status::Ready(version, _) => format!("v{version}  ↑"),
                             _ => l.t("업데이트", "Updates", "更新", "更新").to_owned(),
@@ -722,8 +829,44 @@ impl Studio {
                     self.page = Page::Setup(i);
                 }
             }
+            if ui
+                .selectable_label(
+                    false,
+                    l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"),
+                )
+                .clicked()
+            {
+                self.page = Page::History;
+            }
         });
-        ui.add_space(12.);
+        ui.add_space(8.);
+        let search_id = Id::new("settings-search");
+        if self.focus_settings_search {
+            ui.memory_mut(|m| m.request_focus(search_id));
+            self.focus_settings_search = false;
+        }
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                TextEdit::singleline(&mut self.settings_search)
+                    .id(search_id)
+                    .hint_text(l.t(
+                        "설정 검색 (예: Kagi, 마이크, VRChat)",
+                        "Search settings (e.g. Kagi, microphone, VRChat)",
+                        "設定検索（例: Kagi、マイク、VRChat）",
+                        "搜索设置（例如 Kagi、麦克风、VRChat）",
+                    )),
+            );
+            if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                self.apply_settings_search();
+            }
+            if ui.button(l.t("검색", "Search", "検索", "搜索")).clicked() {
+                self.apply_settings_search();
+            }
+        });
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.settings_search.clear();
+        }
+        ui.add_space(4.);
         ui.label(bold(l.step(n), 25.));
         ui.add_space(4.);
         match n {
@@ -864,6 +1007,7 @@ impl Studio {
         let p = self.draft.engine(false).to_owned();
         self.key_editor(ui, &p);
         if p == "soniox" || self.draft.engine(true) == "soniox" {
+            self.soniox_options(ui);
             self.voices.panel(ui, &mut self.draft, l, &self.rt);
         }
         ui.collapsing(
@@ -1021,6 +1165,154 @@ impl Studio {
                 );
             },
         );
+        if p != "soniox"
+            && self.draft.engine(true) != "soniox"
+            && (self.draft.s("/app/mode") == "vrchat" || self.draft.b("/outbound/chatbox"))
+        {
+            ui.collapsing(
+                l.t(
+                    "챗박스 검수 (Kagi)",
+                    "Chatbox review (Kagi)",
+                    "チャットボックス確認 (Kagi)",
+                    "聊天框审核 (Kagi)",
+                ),
+                |ui| {
+                    self.key_editor(ui, "kagi");
+                    let mut model = self.draft.kagi_model().to_owned();
+                    ui.horizontal(|ui| {
+                        ui.label(l.t("Kagi 모델", "Kagi model", "Kagi モデル", "Kagi 模型"));
+                        ComboBox::from_id_salt("kagi-review-model-global")
+                            .selected_text(&model)
+                            .show_ui(ui, |ui| {
+                                for option in crate::config::KAGI_MODELS {
+                                    ui.selectable_value(&mut model, option.into(), option);
+                                }
+                            });
+                    });
+                    self.draft.data["kagi"]["model"] = model.into();
+                    hint(
+                        ui,
+                        l.t(
+                            "승인 전에 번역문을 원문 언어로 되돌려 확인합니다.",
+                            "The translation is back-translated before approval.",
+                            "承認前に訳文を原文言語へ逆翻訳して確認します。",
+                            "批准前会将译文回译成原文语言进行确认。",
+                        ),
+                    );
+                },
+            );
+        }
+    }
+    fn soniox_options(&mut self, ui: &mut Ui) {
+        let l = self.lang;
+        card(ui, |ui| {
+            ui.label(bold(
+                l.t(
+                    "Soniox 연결",
+                    "Soniox connection",
+                    "Soniox 接続",
+                    "Soniox 连接",
+                ),
+                16.,
+            ));
+            let mut region = self.draft.soniox_region().to_owned();
+            ui.horizontal(|ui| {
+                ui.label(l.t(
+                    "Soniox 리전",
+                    "Soniox region",
+                    "Soniox リージョン",
+                    "Soniox 区域",
+                ));
+                ComboBox::from_id_salt("soniox-region")
+                    .selected_text(if region == "jp" {
+                        "Japan (jp)"
+                    } else {
+                        "US (us)"
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut region, "us".into(), "US (us)");
+                        ui.selectable_value(&mut region, "jp".into(), "Japan (jp)");
+                    });
+            });
+            self.draft.data["soniox"]["region"] = region.into();
+            let mut backend = self.draft.s("/soniox/translation_backend").to_owned();
+            ui.horizontal(|ui| {
+                ui.label(l.t(
+                    "번역 백엔드",
+                    "Translation backend",
+                    "翻訳バックエンド",
+                    "翻译后端",
+                ));
+                ComboBox::from_id_salt("soniox-backend")
+                    .selected_text(if backend == "kagi" {
+                        "Kagi Translate"
+                    } else {
+                        "Soniox"
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut backend, "soniox".into(), "Soniox");
+                        ui.selectable_value(&mut backend, "kagi".into(), "Kagi Translate");
+                    });
+            });
+            self.draft.data["soniox"]["translation_backend"] = backend.clone().into();
+            if backend == "kagi" {
+                self.key_editor(ui, "kagi");
+                let mut model = self.draft.kagi_model().to_owned();
+                ui.horizontal(|ui| {
+                    ui.label(l.t("Kagi 모델", "Kagi model", "Kagi モデル", "Kagi 模型"));
+                    ComboBox::from_id_salt("kagi-model")
+                        .selected_text(&model)
+                        .show_ui(ui, |ui| {
+                            for option in crate::config::KAGI_MODELS {
+                                ui.selectable_value(&mut model, option.into(), option);
+                            }
+                        });
+                });
+                self.draft.data["kagi"]["model"] = model.into();
+                hint(
+                    ui,
+                    l.t(
+                        "Kagi가 확정 문장을 번역하고, 챗박스 검수의 역번역에도 사용됩니다.",
+                        "Kagi translates finalized sentences and writes the chatbox back-translation.",
+                        "Kagi が確定文を翻訳し、チャットボックスの逆翻訳にも使います。",
+                        "Kagi 翻译最终句子，并用于聊天框回译。",
+                    ),
+                );
+            } else if self.draft.s("/app/mode") == "vrchat" || self.draft.b("/outbound/chatbox") {
+                ui.collapsing(
+                    l.t(
+                        "챗박스 검수 (Kagi)",
+                        "Chatbox review (Kagi)",
+                        "チャットボックス確認 (Kagi)",
+                        "聊天框审核 (Kagi)",
+                    ),
+                    |ui| {
+                        self.key_editor(ui, "kagi");
+                        let mut model = self.draft.kagi_model().to_owned();
+                        ui.horizontal(|ui| {
+                            ui.label(l.t("Kagi 모델", "Kagi model", "Kagi モデル", "Kagi 模型"));
+                            ComboBox::from_id_salt("kagi-review-model")
+                                .selected_text(&model)
+                                .show_ui(ui, |ui| {
+                                    for option in crate::config::KAGI_MODELS {
+                                        ui.selectable_value(&mut model, option.into(), option);
+                                    }
+                                });
+                        });
+                        self.draft.data["kagi"]["model"] = model.into();
+                        hint(
+                            ui,
+                            l.t(
+                                "승인 전에 번역문을 원문 언어로 되돌려 확인합니다.",
+                                "The translation is back-translated before approval.",
+                                "承認前に訳文を原文言語へ逆翻訳して確認します。",
+                                "批准前会将译文回译成原文语言进行确认。",
+                            ),
+                        );
+                    },
+                );
+            }
+        });
     }
     fn key_editor(&mut self, ui: &mut Ui, p: &str) {
         let l = self.lang;
@@ -1038,6 +1330,7 @@ impl Studio {
                         match p {
                             "gemini" => "https://aistudio.google.com/apikey",
                             "soniox" => "https://console.soniox.com/",
+                            "kagi" => "https://translate.kagi.com/settings/api-keys",
                             "openai" => "https://platform.openai.com/api-keys",
                             _ if self.draft.s("/qwen/endpoint") == "beijing" => {
                                 "https://bailian.console.aliyun.com/?tab=model#/api-key"
@@ -1315,6 +1608,12 @@ impl Studio {
                     .clicked()
                 {
                     self.setup_page(2);
+                }
+                if ui
+                    .button(l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"))
+                    .clicked()
+                {
+                    self.page = Page::History;
                 }
             });
         });
@@ -1680,6 +1979,326 @@ impl Studio {
             }
         }
     }
+    fn refresh_history(&mut self, older: bool) {
+        self.history_error.clear();
+        if self.history_days.is_empty() {
+            match self.history.days() {
+                Ok(days) => self.history_days = days,
+                Err(e) => self.history_error = e.to_string(),
+            }
+        }
+        if self.history_day.is_empty() {
+            self.history_day = self.history_days.first().cloned().unwrap_or_default();
+        }
+        if self.history_day.is_empty() {
+            self.history_lines = self.history.recent(100);
+            self.history_more = false;
+            return;
+        }
+        let before = older
+            .then(|| self.history_lines.first().map(|line| line.id))
+            .flatten();
+        match self.history.page(&self.history_day, before, None) {
+            Ok((mut lines, more)) => {
+                if older {
+                    lines.extend(std::mem::take(&mut self.history_lines));
+                    self.history_lines = lines;
+                } else {
+                    self.history_lines = lines;
+                }
+                self.history_more = more;
+            }
+            Err(e) => self.history_error = e.to_string(),
+        }
+        self.history_sequence = self
+            .history
+            .changes(self.history_sequence)
+            .map_or(self.history_sequence, |(sequence, _)| sequence);
+    }
+
+    fn history_view(&mut self, ui: &mut Ui) {
+        let l = self.lang;
+        ui.horizontal(|ui| {
+            if ui
+                .button(l.t("← 콘솔", "← Console", "← コンソール", "← 控制台"))
+                .clicked()
+            {
+                self.page = Page::Live;
+            }
+            ui.separator();
+            ui.label(bold(
+                l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"),
+                24.,
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button(l.t("새로 고침", "Refresh", "更新", "刷新"))
+                    .clicked()
+                {
+                    self.history_days.clear();
+                    self.history_lines.clear();
+                    self.refresh_history(false);
+                }
+            });
+        });
+        if self.history_lines.is_empty() {
+            self.refresh_history(false);
+        }
+        if let Some((sequence, _)) = self.history.changes(self.history_sequence)
+            && sequence != self.history_sequence
+        {
+            self.history_sequence = sequence;
+            self.refresh_history(false);
+        }
+        let mut changed = false;
+        let mut selected = self.history_day.clone();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(l.t("날짜", "Date", "日付", "日期")).color(MUTE));
+            ComboBox::from_id_salt("history-day")
+                .width(170.)
+                .selected_text(if selected.is_empty() {
+                    l.t("기록 없음", "No entries", "履歴なし", "无记录")
+                } else {
+                    &selected
+                })
+                .show_ui(ui, |ui| {
+                    for day in &self.history_days {
+                        ui.selectable_value(&mut selected, day.clone(), day);
+                    }
+                });
+            if selected != self.history_day {
+                self.history_day = selected;
+                self.history_lines.clear();
+                changed = true;
+            }
+            if self.history_more
+                && ui
+                    .button(l.t(
+                        "이전 기록 더 보기",
+                        "Load older",
+                        "以前の履歴を読む",
+                        "加载更早记录",
+                    ))
+                    .clicked()
+            {
+                self.refresh_history(true);
+            }
+        });
+        if changed {
+            self.refresh_history(false);
+        }
+        if !self.history_error.is_empty() {
+            ui.colored_label(ALERT, &self.history_error);
+        }
+        if self.history.failed() {
+            ui.colored_label(
+                ALERT,
+                l.t(
+                    "번역 기록을 저장하지 못했습니다.",
+                    "Translation history could not be saved.",
+                    "翻訳履歴を保存できませんでした。",
+                    "无法保存翻译记录。",
+                ),
+            );
+        }
+        ui.add_space(8.);
+        Frame::new()
+            .fill(PAPER)
+            .corner_radius(8)
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ScrollArea::vertical()
+                    .id_salt("translation-history")
+                    .auto_shrink([false, false])
+                    .max_height((ui.available_height() - 20.).max(180.))
+                    .show(ui, |ui| {
+                        if self.history_lines.is_empty() {
+                            ui.label(
+                                RichText::new(l.t(
+                                    "저장된 번역이 없습니다.",
+                                    "No saved translations yet.",
+                                    "保存された翻訳はありません。",
+                                    "暂无保存的翻译。",
+                                ))
+                                .color(MUTE),
+                            );
+                        }
+                        for line in &self.history_lines {
+                            let outbound = line.direction == "outbound";
+                            let full = ui.available_width();
+                            let bubble = 620_f32.min((full - 40.).max(240.));
+                            let direction = if outbound {
+                                l.t("내 말", "My voice", "自分の音声", "我的语音")
+                            } else {
+                                l.t("상대방", "Incoming", "相手", "对方")
+                            };
+                            let frame = Frame::new()
+                                .fill(if outbound { NAV } else { SOFT })
+                                .corner_radius(6)
+                                .inner_margin(Margin::symmetric(12, 8));
+                            ui.horizontal(|ui| {
+                                if outbound {
+                                    ui.add_space((full - bubble - 24.).max(0.));
+                                }
+                                frame.show(ui, |ui| {
+                                    ui.set_width(bubble);
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} · {}",
+                                                    line.clock, direction
+                                                ))
+                                                .size(12.)
+                                                .color(if outbound { SKY } else { MINT }),
+                                            );
+                                            if !line.speaker.is_empty() {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} {}",
+                                                        l.t("화자", "Speaker", "話者", "说话人"),
+                                                        line.speaker
+                                                    ))
+                                                    .size(12.)
+                                                    .color(MUTE),
+                                                );
+                                            }
+                                        });
+                                        if !line.original.trim().is_empty() {
+                                            ui.add(
+                                                Label::new(
+                                                    named(&line.original).size(13.).color(MUTE),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                        ui.add(
+                                            Label::new(named(&line.translated).size(16.)).wrap(),
+                                        );
+                                    });
+                                });
+                            });
+                            ui.add_space(6.);
+                        }
+                    });
+            });
+    }
+
+    fn review_dialog(&mut self, ctx: &Context) {
+        let Some(review) = self.review.clone() else {
+            return;
+        };
+        let Some(prompt) = review.snapshot() else {
+            return;
+        };
+        // A pending chatbox message must be visible even when the console was
+        // hidden to the tray. Closing the window still leaves the five-second
+        // timeout in charge of rejecting it.
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        let l = self.lang;
+        let mut decision = None;
+        Window::new(l.t(
+            "챗박스 검수",
+            "Chatbox review",
+            "チャットボックス確認",
+            "聊天框审核",
+        ))
+        .id(Id::new(("chatbox-review", prompt.id.clone())))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_max_width(460.);
+            ui.label(
+                RichText::new(l.t(
+                    "전송할 번역을 확인하세요.",
+                    "Check the translation before sending.",
+                    "送信する翻訳を確認してください。",
+                    "发送前请检查翻译。",
+                ))
+                .color(MUTE),
+            );
+            ui.add_space(6.);
+            for (label, value, color) in [
+                (
+                    l.t("원문", "Original", "原文", "原文"),
+                    prompt.original.as_str(),
+                    MUTE,
+                ),
+                (
+                    l.t("보낼 번역", "Outgoing", "送信する訳文", "发送译文"),
+                    prompt.translated.as_str(),
+                    TEXT,
+                ),
+            ] {
+                ui.label(RichText::new(label).size(12.).color(color));
+                ui.label(named(value).size(17.));
+                ui.add_space(6.);
+            }
+            ui.label(
+                RichText::new(l.t("역번역", "Back-translation", "逆翻訳", "回译"))
+                    .size(12.)
+                    .color(MUTE),
+            );
+            if !prompt.error.is_empty() {
+                let message = match prompt.error.as_str() {
+                    "review_missing_original" => l.t(
+                        "원문이 없어 전송할 수 없습니다.",
+                        "There is no original text, so this cannot be sent.",
+                        "原文がないため送信できません。",
+                        "没有原文，无法发送。",
+                    ),
+                    "err_kagi_api_key_empty" => l.t(
+                        "Kagi API 키가 필요합니다.",
+                        "A Kagi API key is required.",
+                        "Kagi API キーが必要です。",
+                        "需要 Kagi API 密钥。",
+                    ),
+                    _ => l.t(
+                        "역번역에 실패했습니다. 전송할 수 없습니다.",
+                        "Back-translation failed. This cannot be sent.",
+                        "逆翻訳に失敗しました。送信できません。",
+                        "回译失败，无法发送。",
+                    ),
+                };
+                ui.colored_label(ALERT, message);
+            } else if prompt.reverse.trim().is_empty() {
+                ui.label(
+                    RichText::new(l.t(
+                        "역번역 준비 중…",
+                        "Preparing back-translation…",
+                        "逆翻訳を準備中…",
+                        "正在准备回译…",
+                    ))
+                    .color(MUTE),
+                );
+            } else {
+                ui.label(named(&prompt.reverse).size(16.).color(MINT));
+            }
+            ui.add_space(10.);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            prompt.can_send(),
+                            Button::new(l.t("승인", "Approve", "承認", "批准")),
+                        )
+                        .clicked()
+                    {
+                        decision = Some(true);
+                    }
+                    if ui.button(l.t("거절", "Reject", "拒否", "拒绝")).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        });
+        if let Some(approve) = decision {
+            review.decide(&prompt.id, approve);
+            ctx.request_repaint();
+        }
+    }
+
     fn lane_status(&mut self, ui: &mut Ui, i: usize) {
         let l = self.lang;
         let inbound = i == 1;
@@ -1871,6 +2490,30 @@ impl eframe::App for Studio {
             self.updates
                 .tick(!self.load_error && self.cfg.b("/ui/auto_update"), ctx);
         }
+        let (ctrl, one, two, three, four, k) = ctx.input(|i| {
+            (
+                i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift,
+                i.key_pressed(Key::Num1),
+                i.key_pressed(Key::Num2),
+                i.key_pressed(Key::Num3),
+                i.key_pressed(Key::Num4),
+                i.key_pressed(Key::K),
+            )
+        });
+        if ctrl {
+            if one {
+                self.page = Page::Live;
+            } else if two {
+                self.page = Page::History;
+            } else if three {
+                self.page = Page::Setup(1);
+            } else if four {
+                self.about = true;
+            } else if k {
+                self.page = Page::Setup(1);
+                self.focus_settings_search = true;
+            }
+        }
         while let Ok(a) = self.events.try_recv() {
             match a {
                 Action::Interface(code) => self.set_interface_language(code),
@@ -1976,6 +2619,44 @@ impl eframe::App for Studio {
                 Action::SubtitleLanguage(s) => {
                     self.change_lane(1, "/inbound/target_language", s.into(), ctx)
                 }
+                Action::Engine(inbound, engine) => {
+                    let mut c = self.cfg.clone();
+                    if inbound {
+                        c.data["inbound"]["provider"] = engine.into();
+                    } else {
+                        c.data["provider"] = engine.into();
+                    }
+                    let p = c.engine(inbound);
+                    let key = c.key(p);
+                    if key.is_empty() {
+                        self.error = format!("{}  —  {}", engine_name(p), self.lang.key_needed());
+                    } else if c.use_kagi(inbound) && c.key("kagi").is_empty() {
+                        self.error = format!("Kagi Translate  —  {}", self.lang.key_needed());
+                    } else if p == "qwen"
+                        && c.s("/qwen/base_url").is_empty()
+                        && c.s("/qwen/endpoint") != "beijing"
+                        && c.s("/qwen/workspace_id").is_empty()
+                    {
+                        self.error = self
+                            .lang
+                            .t(
+                                "Qwen workspace ID가 필요합니다.",
+                                "A Qwen workspace ID is required.",
+                                "Qwen ワークスペース ID が必要です。",
+                                "需要 Qwen 工作区 ID。",
+                            )
+                            .into();
+                    } else if self.save(c) {
+                        self.draft.data["provider"] = self.cfg.data["provider"].clone();
+                        self.draft.data["inbound"]["provider"] =
+                            self.cfg.data["inbound"]["provider"].clone();
+                        if let Some(review) = &self.review {
+                            review.invalidate();
+                        }
+                        self.error.clear();
+                        self.route(usize::from(inbound), ctx);
+                    }
+                }
             }
         }
         if let Some(result) = self.installer.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -2068,6 +2749,7 @@ impl eframe::App for Studio {
                         "content",
                         match self.page {
                             Page::Live => 9,
+                            Page::History => 10,
                             Page::Setup(n) => n,
                         },
                     ))
@@ -2078,12 +2760,14 @@ impl eframe::App for Studio {
                         }
                         match self.page {
                             Page::Setup(n) => self.setup_view(ui, n, ctx),
+                            Page::History => self.history_view(ui),
                             Page::Live => self.dashboard(ui, ctx),
                         }
                     });
             });
         self.checkup_dialog(ctx);
         self.update_dialog(ctx);
+        self.review_dialog(ctx);
         if self.voice_help {
             let l = self.lang;
             let cable = self.cable();
@@ -2178,7 +2862,10 @@ impl eframe::App for Studio {
             ctx,
             self.lang,
             &self.cfg,
-            self.routes[1].as_ref().map(|r| &r.lane),
+            [
+                self.routes[0].as_ref().map(|r| &r.lane),
+                self.routes[1].as_ref().map(|r| &r.lane),
+            ],
         );
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -2186,6 +2873,7 @@ impl eframe::App for Studio {
         self.overlay.finish_edit();
         self.vr.take();
         self.stop();
+        self.history.close();
         self.updates.install(false);
     }
 }

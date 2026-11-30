@@ -140,6 +140,7 @@ pub fn engine_name(p: &str) -> &'static str {
         "soniox" => "Soniox",
         "gemini" => "Gemini 3.5 Live Translate",
         "openai" => "GPT Realtime (OpenAI)",
+        "kagi" => "Kagi Translate",
         _ => "Qwen LiveTranslate",
     }
 }

@@ -7,6 +7,25 @@ pub struct Tracking {
     pub head_and_wrist: Option<(Pose, Pose)>,
     pub input: Option<Frame>,
 }
+/// Controllers disagree about which `rAxis` slot carries the joystick.
+/// Query the declared axis type and skip properties the runtime does not know
+/// instead of assuming axis 0 (which produced `TrackedProp_UnknownProperty`
+/// and reset the renderer in the 1.x fork).
+fn joystick_axis(sys: &vr::VR_IVRSystem_FnTable, device: u32) -> usize {
+    for index in 0..5u32 {
+        let mut error = vr::ETrackedPropertyError_TrackedProp_Success;
+        let property = vr::ETrackedDeviceProperty_Prop_Axis0Type_Int32 + index as i32;
+        let value =
+            unsafe { sys.GetInt32TrackedDeviceProperty.unwrap()(device, property, &mut error) };
+        if error == vr::ETrackedPropertyError_TrackedProp_Success
+            && value == vr::EVRControllerAxisType_k_eControllerAxis_Joystick
+        {
+            return index as usize;
+        }
+    }
+    0
+}
+
 pub fn input(sys: &vr::VR_IVRSystem_FnTable, hand: u32, other: u32, tilt: Pose) -> Tracking {
     let mut poses = [vr::TrackedDevicePose_t::default(); vr::k_unMaxTrackedDeviceCount as usize];
     let mut buttons = vr::VRControllerState_t::default();
@@ -30,6 +49,11 @@ pub fn input(sys: &vr::VR_IVRSystem_FnTable, hand: u32, other: u32, tilt: Pose) 
         let tracked = unsafe {
             sys.GetControllerState.unwrap()(other, &mut buttons, size_of_val(&buttons) as u32)
         };
+        let axis = if tracked {
+            joystick_axis(sys, other)
+        } else {
+            0
+        };
         tracked.then(|| Frame {
             head,
             wrist,
@@ -37,6 +61,7 @@ pub fn input(sys: &vr::VR_IVRSystem_FnTable, hand: u32, other: u32, tilt: Pose) 
             trigger: buttons.ulButtonPressed & (1 << vr::EVRButtonId_k_EButton_SteamVR_Trigger)
                 != 0,
             grip: buttons.ulButtonPressed & (1 << vr::EVRButtonId_k_EButton_Grip) != 0,
+            stick: [buttons.rAxis[axis].x, buttons.rAxis[axis].y],
         })
     });
     Tracking {

@@ -143,7 +143,7 @@ impl Size {
     }
     pub fn configured(cfg: &Config) -> Self {
         Self::new(
-            cfg.n("/overlay/width_m", 0.9) as f32,
+            cfg.n("/overlay/width_m", 0.6) as f32,
             cfg.n("/overlay/height_m", 0.225) as f32,
         )
     }

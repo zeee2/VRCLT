@@ -674,7 +674,7 @@ mod tests {
     use super::*;
     #[test]
     fn translated_and_monitor_blocks_share_live_volume_and_raw_audio_stays_at_unity() {
-        let lane = Lane::new(false, 16000, true, Default::default(), None);
+        let lane = Lane::new(false, 16000, true, Default::default(), None, None);
         let monitor = Arc::new(AudioQueue::new(64));
         *lane.monitor.lock() = Some(monitor.clone());
         let headphone = Playback::Monitor {
@@ -707,7 +707,7 @@ mod tests {
     fn wasapi_renders_primary_and_monitor_and_suppresses_a_duplicate_endpoint() {
         let primary = std::env::var("VRCLT_TEST_OUTPUT").unwrap();
         let headset = std::env::var("VRCLT_TEST_MONITOR").unwrap();
-        let lane = Lane::new(false, 16000, true, Default::default(), None);
+        let lane = Lane::new(false, 16000, true, Default::default(), None, None);
         let monitor = Arc::new(AudioQueue::new(24000));
         *lane.monitor.lock() = Some(monitor.clone());
         let mode = Playback::Monitor {
@@ -749,7 +749,7 @@ mod tests {
         let _com = ComApartment::open()?;
         let endpoint = device(Direction::Render, name)?;
         anyhow::ensure!(vb_cable_endpoint(&endpoint, &endpoint.get_friendlyname()?));
-        let lane = Lane::new(false, 16000, false, Default::default(), None);
+        let lane = Lane::new(false, 16000, false, Default::default(), None, None);
         let queue = AudioQueue::new(9600);
         queue.push(&[0; 9600]);
         std::thread::scope(|scope| -> Result<()> {
@@ -852,7 +852,7 @@ mod tests {
     fn original_microphone_preserves_quiet_onsets_and_the_unfiltered_waveform() {
         let cfg = Config::default();
         assert!(!cfg.b("/outbound/speech_filter") && !cfg.b("/inbound/speech_filter"));
-        let lane = Lane::new(false, 16000, true, Default::default(), None);
+        let lane = Lane::new(false, 16000, true, Default::default(), None, None);
         let echo = Mutex::default();
         let mut capture = frame_processor(&cfg, &lane, &echo).unwrap();
         let mut reference = Decimator::new(16000);

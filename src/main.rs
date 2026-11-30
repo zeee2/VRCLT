@@ -2,11 +2,14 @@
 mod audio;
 mod captions;
 mod config;
+mod history;
 mod hotkeys;
+mod kagi;
 mod labels;
 mod osc;
 mod platform;
 mod provider;
+mod review;
 mod runtime;
 mod setup;
 mod theme;

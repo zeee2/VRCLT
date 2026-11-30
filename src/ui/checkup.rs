@@ -320,13 +320,22 @@ impl Studio {
                 fix,
             })
         };
-        let active = [false, true]
+        let active: Vec<bool> = [false, true]
             .into_iter()
-            .filter(|i| cfg.translation_active(*i));
-        let any_engine = active.clone().next().is_some();
+            .filter(|i| cfg.translation_active(*i))
+            .collect();
+        let any_engine = !active.is_empty();
         let missing = active
-            .map(|i| cfg.engine(i))
+            .iter()
+            .map(|&i| cfg.engine(i))
             .find(|p| cfg.key(p).is_empty());
+        let chatbox_review = cfg.translation_active(false)
+            && cfg.b("/review/enabled")
+            && self.cable().text_only(cfg)
+            && (cfg.s("/app/mode") == "vrchat" || cfg.b("/outbound/chatbox"));
+        let missing_kagi = (chatbox_review || active.iter().any(|&i| cfg.use_kagi(i)))
+            && cfg.key("kagi").is_empty();
+        let missing = if missing_kagi { Some("kagi") } else { missing };
         add(
             l.t("엔진 API 키", "Engine API key", "API キー", "引擎密钥"),
             if !any_engine {

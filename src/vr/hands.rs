@@ -11,6 +11,7 @@ pub struct Frame {
     pub pointer: Pose,
     pub trigger: bool,
     pub grip: bool,
+    pub stick: [f32; 2],
 }
 #[derive(Default)]
 pub struct Feedback {

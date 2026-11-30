@@ -23,6 +23,8 @@ pub enum Screen {
     Voice { page: usize },
     Languages { inbound: bool, page: usize },
     Interface,
+    History,
+    Engines { inbound: bool },
 }
 impl Layout {
     fn header(&mut self, menu: &Menu, v: &View, l: Lang) {
@@ -48,6 +50,19 @@ impl Layout {
                     l.incoming()
                 } else {
                     l.out()
+                }
+            }
+            Screen::History => l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"),
+            Screen::Engines { inbound } => {
+                if inbound {
+                    l.t("자막 엔진", "Caption engine", "字幕エンジン", "字幕引擎")
+                } else {
+                    l.t(
+                        "내 말 번역 엔진",
+                        "Voice engine",
+                        "自分の翻訳エンジン",
+                        "语音翻译引擎",
+                    )
                 }
             }
         };
@@ -256,7 +271,41 @@ impl Layout {
             );
         }
     }
-    fn settings(&mut self, l: Lang) {
+    fn settings(&mut self, v: &View, l: Lang) {
+        for (i, inbound) in [false, true].into_iter().enumerate() {
+            let x = 24 + i as i32 * 344;
+            self.button(
+                r(x, 88, 328, 62),
+                PAPER,
+                Some(LINE),
+                Command::Open(Screen::Engines { inbound }),
+            );
+            self.icon(
+                x + 15,
+                105,
+                25,
+                Icon::Talk,
+                if inbound { MINT } else { SKY },
+            );
+            self.label(
+                r(x + 51, 91, 205, 56),
+                if inbound {
+                    l.t("자막 엔진", "Caption engine", "字幕エンジン", "字幕引擎")
+                } else {
+                    l.t("내 말 엔진", "Voice engine", "自分のエンジン", "语音引擎")
+                },
+                24,
+                true,
+                TEXT,
+            );
+            self.center(
+                r(x + 245, 95, 68, 48),
+                &crate::labels::engine_name(v.cfg.engine(inbound)),
+                17,
+                true,
+                if inbound { MINT } else { SKY },
+            );
+        }
         for (i, (id, label, screen, color)) in [
             (
                 Icon::Captions,
@@ -287,20 +336,27 @@ impl Layout {
         .enumerate()
         {
             let x = 24 + (i % 2) as i32 * 344;
-            let y = 96 + (i / 2) as i32 * 96;
-            self.button(r(x, y, 328, 82), PAPER, Some(LINE), Command::Open(screen));
-            self.icon(x + 17, y + 25, 31, id, color);
-            self.label(r(x + 62, y + 8, 252, 66), label, 31, true, TEXT);
+            let y = 160 + (i / 2) as i32 * 70;
+            self.button(r(x, y, 328, 60), PAPER, Some(LINE), Command::Open(screen));
+            self.icon(x + 15, y + 16, 27, id, color);
+            self.label(r(x + 55, y + 4, 245, 52), label, 26, true, TEXT);
         }
-        self.button(
-            r(24, 288, 672, 85),
-            PAPER,
-            Some(LINE),
-            Command::Open(Screen::Voice { page: 0 }),
-        );
-        self.icon(42, 314, 31, Icon::Voice, SKY);
-        self.label(r(85, 296, 540, 68), l.voice_output(), 31, true, TEXT);
-        self.icon(645, 318, 23, Icon::Chevron, MUTE);
+        for (i, (id, label, screen)) in [
+            (Icon::Voice, l.voice_output(), Screen::Voice { page: 0 }),
+            (
+                Icon::Talk,
+                l.t("번역 기록", "History", "翻訳履歴", "翻译记录"),
+                Screen::History,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = 24 + i as i32 * 344;
+            self.button(r(x, 312, 328, 60), PAPER, Some(LINE), Command::Open(screen));
+            self.icon(x + 15, 328, 27, id, SKY);
+            self.label(r(x + 55, 316, 245, 52), label, 25, true, TEXT);
+        }
     }
     fn voice(&mut self, v: &View, l: Lang, page: usize) {
         if v.cable != crate::setup::Cable::Ready {
@@ -410,7 +466,7 @@ impl Layout {
     fn captions(&mut self, v: &View, l: Lang) {
         let c = &v.cfg;
         let font = c.n("/overlay/font_size", 27.);
-        let width = c.n("/overlay/width_m", 0.9);
+        let width = c.n("/overlay/width_m", 0.6);
         self.stepper(
             24,
             l.t("오버레이 글자", "Overlay text", "字幕の文字", "字幕字号"),
@@ -690,16 +746,167 @@ impl Layout {
             self.label(r(74, y + 1, 604, 40), name, 26, selected, TEXT);
         }
     }
+    fn engines(&mut self, v: &View, l: Lang, inbound: bool) {
+        let current = v.cfg.engine(inbound);
+        let mut options: Vec<(&str, &str)> = Vec::new();
+        if inbound {
+            options.push((
+                "",
+                l.t(
+                    "내 말 번역과 동일",
+                    "Same as voice",
+                    "送信側と同じ",
+                    "与语音翻译相同",
+                ),
+            ));
+        }
+        for (engine, label) in [
+            ("gemini", "Gemini"),
+            ("qwen", "Qwen"),
+            ("openai", "OpenAI"),
+            ("soniox", "Soniox"),
+        ] {
+            options.push((engine, label));
+        }
+        for (i, (engine, label)) in options.into_iter().enumerate() {
+            let x = 24 + (i % 2) as i32 * 344;
+            let y = 96 + (i / 2) as i32 * 88;
+            let selected = if inbound && engine.is_empty() {
+                v.cfg.s("/inbound/provider").is_empty()
+            } else {
+                current == engine && (!inbound || !v.cfg.s("/inbound/provider").is_empty())
+            };
+            self.button(
+                r(x, y, 328, 76),
+                if selected { SOFT } else { PAPER },
+                Some(if selected { SKY } else { LINE }),
+                Command::Engine(inbound, engine),
+            );
+            self.icon(
+                x + 16,
+                y + 22,
+                29,
+                Icon::Talk,
+                if selected { SKY } else { MUTE },
+            );
+            self.label(
+                r(x + 58, y + 8, 250, 60),
+                label,
+                29,
+                true,
+                if selected { TEXT } else { MUTE },
+            );
+        }
+        self.button(
+            r(24, 356, 672, 40),
+            INK,
+            Some(LINE),
+            Command::Open(Screen::Settings),
+        );
+        self.center(
+            r(30, 356, 660, 40),
+            l.t("← 설정", "← Settings", "← 設定", "← 设置"),
+            24,
+            true,
+            MUTE,
+        );
+    }
+    fn history(&mut self, m: &Menu, v: &View, l: Lang) {
+        let lines = v.history.recent(200);
+        let per_page = 4;
+        let pages = lines.len().saturating_sub(1) / per_page + 1;
+        let page = m.history_page.min(pages.saturating_sub(1));
+        self.icon_button(
+            r(24, 92, 55, 42),
+            Icon::Back,
+            page.checked_sub(1).map(|_| Command::HistoryPage(-1)),
+        );
+        self.center(
+            r(88, 92, 552, 42),
+            l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"),
+            28,
+            true,
+            TEXT,
+        );
+        self.icon_button(
+            r(648, 92, 48, 42),
+            Icon::Next,
+            (page + 1 < pages).then_some(Command::HistoryPage(1)),
+        );
+        let start = page * per_page;
+        for (i, line) in lines.iter().skip(start).take(per_page).enumerate() {
+            let y = 146 + i as i32 * 58;
+            let outbound = line.direction == "outbound";
+            self.surface(
+                r(24, y, 672, 52),
+                8,
+                if outbound { SOFT } else { PAPER },
+                Some(LINE),
+                None,
+            );
+            self.label(
+                r(36, y + 2, 96, 26),
+                &line.clock,
+                18,
+                false,
+                if outbound { SKY } else { MINT },
+            );
+            self.label(
+                r(36, y + 25, 96, 24),
+                if outbound {
+                    l.t("내 말", "Me", "自分", "我的语音")
+                } else {
+                    l.t("상대", "Them", "相手", "对方")
+                },
+                17,
+                false,
+                MUTE,
+            );
+            let speaker = if line.speaker.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "{} {} · ",
+                    l.t("화자", "Speaker", "話者", "说话人"),
+                    line.speaker
+                )
+            };
+            let text = if !line.original.trim().is_empty()
+                && line.original.trim() != line.translated.trim()
+            {
+                format!("{speaker}{}\n{}", line.original, line.translated)
+            } else {
+                format!("{speaker}{}", line.translated)
+            };
+            self.label(r(138, y + 1, 546, 50), &text, 18, outbound, TEXT);
+        }
+        if lines.is_empty() {
+            self.center(
+                r(24, 180, 672, 80),
+                l.t(
+                    "저장된 번역이 없습니다",
+                    "No saved translations",
+                    "保存された翻訳はありません",
+                    "暂无保存的翻译",
+                ),
+                25,
+                false,
+                MUTE,
+            );
+        }
+    }
     pub(super) fn body(&mut self, screen: Screen, m: &Menu, v: &View, l: Lang) {
         match screen {
             Screen::Live => self.live(v, l),
-            Screen::Settings => self.settings(l),
+            Screen::Settings => self.settings(v, l),
             Screen::Placement => self.placement(m, v, l),
             Screen::Captions => self.captions(v, l),
             Screen::Microphones => self.microphones(m, v, l),
             Screen::Voice { page } => self.voice(v, l, page),
             Screen::Languages { inbound, page } => self.languages(v, l, inbound, page),
             Screen::Interface => self.interface(l),
+            Screen::History => self.history(m, v, l),
+            Screen::Engines { inbound } => self.engines(v, l, inbound),
         }
     }
     pub fn build(m: &Menu, v: &View, l: Lang) -> Self {
@@ -748,6 +955,7 @@ pub(super) fn available(view: &View, inbound: bool) -> Vec<&str> {
 mod tests {
     use super::*;
     use crate::{config::Config, osc::Action};
+    use std::sync::Arc;
     fn view() -> View {
         View {
             cable: crate::setup::Cable::Ready,
@@ -755,6 +963,10 @@ mod tests {
             routes: [None, None],
             outputs: vec![],
             running: true,
+            history: Arc::new(crate::history::TranslationHistory::open(
+                std::env::temp_dir().join("vrclt-test-wrist.sqlite3"),
+            )),
+            review: None,
         }
     }
     #[test]

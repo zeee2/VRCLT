@@ -7,6 +7,7 @@ use std::{
 };
 
 pub const ENGINES: [&str; 4] = ["gemini", "qwen", "openai", "soniox"];
+pub const KAGI_MODELS: [&str; 3] = ["basic", "standard", "best"];
 
 #[derive(Clone)]
 pub struct Config {
@@ -177,6 +178,23 @@ impl Config {
         let p = self.s("/provider");
         if ENGINES.contains(&p) { p } else { "gemini" }
     }
+    pub fn soniox_region(&self) -> &str {
+        match self.s("/soniox/region") {
+            "jp" => "jp",
+            _ => "us",
+        }
+    }
+    pub fn use_kagi(&self, inbound: bool) -> bool {
+        self.engine(inbound) == "soniox" && self.s("/soniox/translation_backend") == "kagi"
+    }
+    pub fn kagi_model(&self) -> &str {
+        let model = self.s("/kagi/model");
+        if KAGI_MODELS.contains(&model) {
+            model
+        } else {
+            "standard"
+        }
+    }
     pub fn speaker_ids(&self, engine: &str) -> bool {
         match engine {
             "soniox" => true,
@@ -207,6 +225,7 @@ impl Config {
             "openai" => "OPENAI_API_KEY",
             "soniox" => "SONIOX_API_KEY",
             "qwen" => "DASHSCOPE_API_KEY",
+            "kagi" => "KAGI_API_KEY",
             _ => "GEMINI_API_KEY",
         })
         .unwrap_or_default()

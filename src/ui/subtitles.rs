@@ -135,7 +135,7 @@ fn default_bounds(area: Rect) -> Rect {
 
 #[derive(Clone)]
 struct Preferences {
-    lane: Option<Arc<Lane>>,
+    lanes: [Option<Arc<Lane>>; 2],
     lang: Lang,
     editing: bool,
     seconds: f64,
@@ -145,7 +145,13 @@ struct Preferences {
 }
 impl PartialEq for Preferences {
     fn eq(&self, other: &Self) -> bool {
-        self.lane.as_ref().map(Arc::as_ptr) == other.lane.as_ref().map(Arc::as_ptr)
+        self.lanes
+            .each_ref()
+            .map(|lane| lane.as_ref().map(Arc::as_ptr))
+            == other
+                .lanes
+                .each_ref()
+                .map(|lane| lane.as_ref().map(Arc::as_ptr))
             && (
                 self.lang,
                 self.editing,
@@ -248,13 +254,25 @@ impl DesktopOverlay {
             }
         }
     }
-    pub fn show(&mut self, ctx: &Context, lang: Lang, cfg: &Config, lane: Option<&Arc<Lane>>) {
+    pub fn show(
+        &mut self,
+        ctx: &Context,
+        lang: Lang,
+        cfg: &Config,
+        lanes: [Option<&Arc<Lane>>; 2],
+    ) {
         let enabled = cfg.b("/ui/desktop_subtitles");
         if !enabled || self.edit_finished.swap(false, Ordering::AcqRel) {
             self.finish_edit();
         }
+        let subtitles_on = cfg.b("/dashboard/subtitles_on");
+        let mut lanes = lanes.map(|lane| lane.filter(|_| enabled).cloned());
+        // "My voice" lines join the caption stream only while subtitles are on.
+        if !subtitles_on {
+            lanes[0] = None;
+        }
         let next = Preferences {
-            lane: lane.filter(|_| enabled).cloned(),
+            lanes,
             lang,
             editing: self.editing,
             seconds: cfg.n("/overlay/display_sec", 7.),
@@ -266,7 +284,7 @@ impl DesktopOverlay {
             return;
         }
         if self.worker.is_none() {
-            if next.lane.is_none() && !next.editing {
+            if next.lanes.iter().all(Option::is_none) && !next.editing {
                 return;
             }
             let (tx, rx) = mpsc::channel();
@@ -317,7 +335,7 @@ impl DesktopOverlay {
                         surface.show(&state);
                         if state.editing {
                             thread::park_timeout(Duration::from_millis(16));
-                        } else if state.lane.is_some() {
+                        } else if state.lanes.iter().any(Option::is_some) {
                             thread::park_timeout(Duration::from_millis(100));
                         } else {
                             thread::park();
@@ -408,14 +426,14 @@ impl Surface {
     }
 
     fn show(&mut self, state: &Preferences) {
-        let mut rows = state
-            .lane
-            .as_ref()
-            .filter(|lane| lane.alive())
-            .map(|lane| {
-                captions::recent(lane, state.lang, state.lines, state.seconds, state.source)
-            })
-            .unwrap_or_default();
+        let mut rows = captions::recent_pair(
+            state.lanes[0].as_deref().filter(|lane| lane.alive()),
+            state.lanes[1].as_deref().filter(|lane| lane.alive()),
+            state.lang,
+            state.lines,
+            state.seconds,
+            state.source,
+        );
         if rows.is_empty() && !self.editing {
             if let Some(window) = &mut self.window {
                 window.hide();
@@ -572,7 +590,7 @@ mod tests {
     }
     #[test]
     fn overlay_displays_source_only_and_expires_stale_fragments() {
-        let lane = Lane::new(true, 16000, true, Context::default(), None);
+        let lane = Lane::new(true, 16000, true, Context::default(), None, None);
         lane.fragment(true, "안녕하세요", "2");
         let recent = |sec| captions::recent(&lane, Lang::Ko, 3, sec, false);
         assert_eq!(recent(7.)[0].body, "안녕하세요");

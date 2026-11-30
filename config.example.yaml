@@ -32,8 +32,10 @@ openai:                      # OpenAI realtime translation (/v1/realtime/transla
                              # note: source_language is ignored - always auto-detected
 
 soniox:                      # Soniox streaming speech recognition + translation
+  region: us                 # us | jp; must match the API key's project region
   api_key: ""                # empty -> SONIOX_API_KEY env var
   model: stt-rt-v6
+  translation_backend: soniox # soniox | kagi; Soniox still handles STT/TTS
   tts_model: tts-rt-v2        # used only when translated voice is enabled
   voice: Daniel             # stock voice name, or a cloned voice ID (a UUID;
                              # Settings > Soniox voice > Clone voice creates one)
@@ -44,6 +46,10 @@ soniox:                      # Soniox streaming speech recognition + translation
   speaker_context_idle_sec: 60.0 # disconnect after this much silence even in keep mode;
                                 # connected silence is billed; reconnect resets IDs
 
+kagi:                        # chatbox back-translation and optional Soniox translation
+  api_key: ""                # empty -> KAGI_API_KEY env var
+  model: standard            # basic | standard | best
+
 app:
   mode: vrchat                 # vrchat | discord | custom; override with: VRCLT.exe run --app vrchat
   profiles:
@@ -52,7 +58,7 @@ app:
       ui_mode: auto            # auto | vr | desktop
       voice_output: true       # translated voice + passthrough to CABLE Input
       passthrough_while_translating: false
-      chatbox: true            # send outbound translated text to VRChat chatbox via OSC
+      chatbox: false           # reviewed text only; text-only mode enables it
       osc_control: true        # listen for VRChat avatar OSC controls
       vr_overlay: true         # SteamVR subtitle overlay
       wrist_ui: true           # SteamVR wrist menu
@@ -106,7 +112,7 @@ outbound:                 # my voice -> others (VRChat hears the translation)
   text_only: false        # true = original mic passthrough + translated OSC text only
   voice_output: true      # false = no translated TTS output
   passthrough_while_translating: false  # true = raw mic always -> tts_device
-  chatbox: true
+  chatbox: false          # reviewed text only; text-only mode enables it
   glossary: ""            # pin translations, one "source=target" per line
 
 inbound:                  # others' voices -> me (subtitles)
@@ -126,9 +132,13 @@ inbound:                  # others' voices -> me (subtitles)
   vad_threshold: 0.5      # 0-1; raise toward 0.7 to reject more music
   vad_hangover_sec: 0.35  # keep capturing this long after speech stops
 
-overlay:                  # inbound subtitle overlay (SteamVR, HMD-locked)
+review:                   # headset chatbox approval panel
   enabled: true
-  width_m: 0.9
+  width_m: 0.55
+
+overlay:                  # subtitle overlay (SteamVR, HMD-locked)
+  enabled: true
+  width_m: 0.6
   height_m: 0.225
   distance_m: 1.2
   below_m: 0.35
@@ -171,7 +181,7 @@ control:                      # in-VR control via avatar parameters (OSC radial 
   param_enabled: VRCLT_Enabled
   param_lang: VRCLT_Lang
   languages: [ja, en, ko, zh-Hans, zh-Hant, yue, es, ru, fr, de]
-  feedback_chatbox: true
+  feedback_chatbox: false       # legacy status messages are not sent to the chatbox
 
 ui:
   auto_update: true           # download stable releases and install when VRCLT quits

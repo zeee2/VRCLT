@@ -1,6 +1,7 @@
 use crate::{
     audio::{self, AudioQueue},
     config::Config,
+    history::TranslationHistory,
     provider,
 };
 use eframe::egui;
@@ -14,11 +15,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tokio::{
-    runtime::Runtime,
-    sync::{Notify, watch},
-    task::JoinHandle,
-};
+use tokio::{runtime::Runtime, sync::Notify, task::JoinHandle};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -46,10 +43,11 @@ pub struct PendingCaption {
     pub displayed: Caption,
     language: String,
     closed: bool,
+    /// A Kagi turn keeps the source row pending until its translation arrives.
+    pub sealed: bool,
 }
 pub struct FinalCaption {
     pub started: Instant,
-    pub finished: Instant,
     pub body_changed: Instant,
     pub expects_translation: bool,
     pub caption: Caption,
@@ -59,6 +57,8 @@ pub struct Transcript {
     pub pending: VecDeque<PendingCaption>,
     pub history: VecDeque<FinalCaption>,
     pub overlay_draft: Option<VecDeque<PendingCaption>>,
+    pub inbound: bool,
+    pub archive: Option<Arc<TranslationHistory>>,
     source_turn: Option<usize>,
     target_turn: Option<usize>,
     last_partial: Option<Instant>,
@@ -74,9 +74,7 @@ pub enum CaptionEvent<'a> {
     End,
 }
 pub(crate) struct ChatDisplay {
-    tx: watch::Sender<(String, String)>,
-    streaming: bool,
-    show_source: bool,
+    pub review: Arc<crate::review::Review>,
 }
 impl Transcript {
     fn append_event(&mut self, event: CaptionEvent<'_>) -> bool {
@@ -99,6 +97,86 @@ impl Transcript {
     fn close_pending(&mut self, chat: Option<&ChatDisplay>) {
         for p in &mut self.pending {
             p.closed = true;
+        }
+        self.commit_ready(chat);
+    }
+
+    /// Stop appending source words to this turn while Kagi translates it.
+    fn seal_source(&mut self, speaker: &str, language: &str) {
+        if let Some(row) = self.pending.iter_mut().rev().find(|p| {
+            !p.closed
+                && !p.sealed
+                && !p.caption.source.trim().is_empty()
+                && (p.caption.speaker == speaker
+                    || p.caption.speaker.is_empty()
+                    || speaker.is_empty())
+                && (language.is_empty() || p.language.is_empty() || p.language == language)
+        }) {
+            row.sealed = true;
+            row.updated = Instant::now();
+        }
+    }
+
+    /// Attach a Kagi translation to the source row that was sealed for it.
+    fn apply_translation(
+        &mut self,
+        source: &str,
+        translated: &str,
+        speaker: &str,
+        language: &str,
+        chat: Option<&ChatDisplay>,
+    ) {
+        if translated.trim().is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let source = source.trim();
+        let index = self.pending.iter().rposition(|p| {
+            p.sealed
+                && (source.is_empty()
+                    || p.caption.source.trim() == source
+                    || p.caption.source.trim().ends_with(source))
+                && (p.caption.speaker == speaker
+                    || p.caption.speaker.is_empty()
+                    || speaker.is_empty())
+        });
+        if let Some(index) = index {
+            let p = &mut self.pending[index];
+            p.caption.text.push_str(translated);
+            p.sealed = false;
+            p.closed = true;
+            p.updated = now;
+            p.body_changed = now;
+        } else {
+            self.pending.push_back(PendingCaption {
+                started: now,
+                updated: now,
+                body_changed: now,
+                expects_translation: false,
+                closed: true,
+                sealed: false,
+                language: language.into(),
+                displayed: Caption::default(),
+                caption: Caption {
+                    source: source.into(),
+                    text: translated.into(),
+                    speaker: speaker.into(),
+                },
+            });
+        }
+        self.commit_ready(chat);
+    }
+
+    fn drop_translation(&mut self, speaker: &str, chat: Option<&ChatDisplay>) {
+        for p in &mut self.pending {
+            if p.sealed
+                && (p.caption.speaker == speaker
+                    || p.caption.speaker.is_empty()
+                    || speaker.is_empty())
+            {
+                p.sealed = false;
+                p.closed = true;
+            }
         }
         self.commit_ready(chat);
     }
@@ -145,6 +223,7 @@ impl Transcript {
         };
         let matches = |p: &PendingCaption| {
             !p.closed
+                && !p.sealed
                 && p.caption.speaker == speaker
                 && (language.is_empty() || p.language.is_empty() || p.language == language)
         };
@@ -173,6 +252,7 @@ impl Transcript {
                     body_changed: now,
                     expects_translation: false,
                     closed: false,
+                    sealed: false,
                     language: language.to_owned(),
                     displayed: Caption::default(),
                     caption: Caption {
@@ -211,7 +291,7 @@ impl Transcript {
         while self
             .pending
             .front()
-            .is_some_and(|p| p.closed || self.pending.len() > 64 || bytes > 32768)
+            .is_some_and(|p| p.closed || (!p.sealed && (self.pending.len() > 64 || bytes > 32768)))
         {
             let turn = self.pending.pop_front().unwrap();
             let c = turn.caption;
@@ -222,14 +302,22 @@ impl Transcript {
                 continue;
             }
             if let Some(chat) = chat
-                && !chat.streaming
-                && !c.text.is_empty()
+                && !c.text.trim().is_empty()
             {
-                chat.tx.send_replace((c.source.clone(), c.text.clone()));
+                chat.review.offer(&c.source, &c.text, &c.speaker);
+            }
+            if let Some(archive) = &self.archive
+                && !c.text.trim().is_empty()
+            {
+                archive.add(
+                    if self.inbound { "inbound" } else { "outbound" },
+                    &c.source,
+                    &c.text,
+                    &c.speaker,
+                );
             }
             self.history.push_back(FinalCaption {
                 started: turn.started,
-                finished: Instant::now(),
                 body_changed: turn.body_changed,
                 expects_translation: turn.expects_translation,
                 caption: c,
@@ -239,7 +327,7 @@ impl Transcript {
             }
         }
     }
-    fn publish(&mut self, interval: Duration, chat: Option<&ChatDisplay>, force: bool) -> bool {
+    fn publish(&mut self, interval: Duration, _chat: Option<&ChatDisplay>, force: bool) -> bool {
         if !force
             && self
                 .last_partial
@@ -258,55 +346,6 @@ impl Transcript {
             return false;
         }
         self.last_partial = Some(Instant::now());
-        if let Some(chat) = chat.filter(|chat| chat.streaming) {
-            let turns = self
-                .pending
-                .iter()
-                .rev()
-                .map(|p| (&p.caption, p.started))
-                .chain(self.history.iter().rev().map(|p| (&p.caption, p.finished)));
-            let mut rows = VecDeque::new();
-            let mut next = Instant::now();
-            let mut size = 0;
-            for (c, at) in turns.filter(|(c, _)| !c.text.trim().is_empty()).take(6) {
-                if next.saturating_duration_since(at) > Duration::from_secs(15) {
-                    break;
-                }
-                let src = if chat.show_source {
-                    c.source.trim()
-                } else {
-                    ""
-                };
-                let dst = c.text.trim();
-                size += src.chars().count()
-                    + dst.chars().count()
-                    + usize::from(!src.is_empty())
-                    + usize::from(!rows.is_empty()) * 2;
-                if !rows.is_empty() && size > 144 {
-                    break;
-                }
-                rows.push_front((src, dst));
-                next = at;
-            }
-            if !rows.is_empty() {
-                let src = rows
-                    .iter()
-                    .map(|p| p.0)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let dst = rows.iter().map(|p| p.1).collect::<Vec<_>>().join(" ");
-                let pair = (src, dst);
-                chat.tx.send_if_modified(|old| {
-                    if *old == pair {
-                        false
-                    } else {
-                        *old = pair;
-                        true
-                    }
-                });
-            }
-        }
         true
     }
 }
@@ -344,6 +383,7 @@ impl Lane {
         translating: bool,
         ctx: egui::Context,
         chat: Option<ChatDisplay>,
+        archive: Option<Arc<TranslationHistory>>,
     ) -> Self {
         Self {
             inbound,
@@ -359,7 +399,11 @@ impl Lane {
             monitor: Mutex::default(),
             voice_volume: AtomicU32::new(100),
             last_voice: Mutex::default(),
-            captions: Mutex::default(),
+            captions: Mutex::new(Transcript {
+                inbound,
+                archive,
+                ..Default::default()
+            }),
             vr_caption_thread: Mutex::default(),
             phase: Mutex::new(Phase::Listening),
             capture: Mutex::new(Phase::Opening),
@@ -540,6 +584,37 @@ impl Lane {
             self.caption_changed();
         }
     }
+
+    /// Soniox has finished this source turn; Kagi will attach the translation.
+    pub fn seal_source_turn(&self, speaker: &str, language: &str) {
+        let mut t = self.captions.lock();
+        t.seal_source(speaker.trim(), language);
+        t.publish(self.partial_interval, self.chat.as_ref(), true);
+        drop(t);
+        self.caption_changed();
+    }
+
+    pub fn kagi_translation(&self, source: &str, translated: &str, speaker: &str, language: &str) {
+        let mut t = self.captions.lock();
+        t.apply_translation(
+            source,
+            translated,
+            speaker.trim(),
+            language,
+            self.chat.as_ref(),
+        );
+        t.publish(self.partial_interval, self.chat.as_ref(), true);
+        drop(t);
+        self.caption_changed();
+    }
+
+    pub fn kagi_failed(&self, speaker: &str) {
+        let mut t = self.captions.lock();
+        t.drop_translation(speaker.trim(), self.chat.as_ref());
+        t.publish(self.partial_interval, self.chat.as_ref(), true);
+        drop(t);
+        self.caption_changed();
+    }
 }
 pub struct Route {
     pub lane: Arc<Lane>,
@@ -587,7 +662,8 @@ impl Route {
         route: AudioRoute<'_>,
         ctx: egui::Context,
         echo: Arc<Mutex<Option<Instant>>>,
-        captions: Option<watch::Sender<(String, String)>>,
+        review: Option<Arc<crate::review::Review>>,
+        archive: Option<Arc<TranslationHistory>>,
     ) -> Self {
         let AudioRoute {
             translating,
@@ -604,11 +680,8 @@ impl Route {
             rate,
             translating,
             ctx,
-            captions.map(|tx| ChatDisplay {
-                tx,
-                streaming: cfg.b("/osc/stream_sentences"),
-                show_source: cfg.b("/osc/show_source"),
-            }),
+            review.map(|review| ChatDisplay { review }),
+            archive,
         );
         lane.partial_interval = Duration::from_secs_f64(if inbound {
             cfg.n("/audio/subtitle_partial_interval_sec", 0.15)
@@ -781,7 +854,7 @@ mod tests {
     }
     #[test]
     fn first_inbound_words_and_translation_wake_the_overlay_before_the_next_tick() {
-        let mut lane = Lane::new(true, 16000, true, Default::default(), None);
+        let mut lane = Lane::new(true, 16000, true, Default::default(), None, None);
         lane.partial_interval = Duration::from_secs(10);
         lane.fragment(false, "이전 문장", "");
         lane.finish();
@@ -810,39 +883,39 @@ mod tests {
     }
     #[test]
     fn finals_publish_once_and_partial_updates_follow_the_saved_interval() {
-        let (tx, mut rx) = watch::channel((String::new(), String::new()));
-        let mut lane = Lane::new(
-            false,
-            16000,
-            true,
-            Default::default(),
-            Some(ChatDisplay {
-                tx,
-                streaming: true,
-                show_source: false,
-            }),
-        );
+        let mut lane = Lane::new(false, 16000, true, Default::default(), None, None);
         lane.partial_interval = Duration::from_secs(2);
         lane.fragment(false, "첫", "");
-        assert_eq!(rx.borrow_and_update().1, "첫");
+        assert_eq!(lane.captions.lock().pending[0].displayed.text, "첫");
         lane.fragment(false, " 문장", "");
         assert_eq!(lane.captions.lock().pending[0].displayed.text, "첫");
-        assert!(!rx.has_changed().unwrap());
         lane.finish();
-        assert_eq!(rx.borrow_and_update().1, "첫 문장");
+        assert_eq!(
+            lane.captions.lock().history.back().unwrap().caption.text,
+            "첫 문장"
+        );
         lane.finish_translated(Duration::from_millis(1));
         lane.finish();
-        assert!(!rx.has_changed().unwrap());
         lane.fragment(false, "둘째 문장", "");
         lane.finish();
-        assert_eq!(rx.borrow_and_update().1, "첫 문장 둘째 문장");
+        assert_eq!(
+            lane.captions.lock().history.back().unwrap().caption.text,
+            "둘째 문장"
+        );
     }
     #[test]
     fn changing_monitor_preserves_primary_audio_and_text_mode_stays_silent() {
         let mut cfg = Config::default();
         cfg.data["outbound"]["text_only"] = false.into();
         cfg.data["outbound"]["voice_output"] = true.into();
-        let lane = Arc::new(Lane::new(false, 16000, true, Default::default(), None));
+        let lane = Arc::new(Lane::new(
+            false,
+            16000,
+            true,
+            Default::default(),
+            None,
+            None,
+        ));
         let mut route = Route {
             lane: lane.clone(),
             tasks: vec![],
