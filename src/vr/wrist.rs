@@ -798,13 +798,13 @@ impl Layout {
             );
         }
         self.button(
-            r(24, 356, 672, 40),
+            r(24, 352, 672, 36),
             INK,
             Some(LINE),
             Command::Open(Screen::Settings),
         );
         self.center(
-            r(30, 356, 660, 40),
+            r(30, 352, 660, 36),
             l.t("← 설정", "← Settings", "← 設定", "← 设置"),
             24,
             true,
@@ -834,7 +834,7 @@ impl Layout {
             (page + 1 < pages).then_some(Command::HistoryPage(1)),
         );
         let start = page * per_page;
-        for (i, line) in lines.iter().skip(start).take(per_page).enumerate() {
+        for (i, line) in lines.iter().rev().skip(start).take(per_page).enumerate() {
             let y = 146 + i as i32 * 58;
             let outbound = line.direction == "outbound";
             self.surface(

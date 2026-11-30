@@ -304,7 +304,7 @@ impl Transcript {
             if let Some(chat) = chat
                 && !c.text.trim().is_empty()
             {
-                chat.review.offer(&c.source, &c.text, &c.speaker);
+                chat.review.offer(&c.source, &c.text, &turn.language);
             }
             if let Some(archive) = &self.archive
                 && !c.text.trim().is_empty()

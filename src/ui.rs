@@ -2655,6 +2655,9 @@ impl eframe::App for Studio {
                         }
                         self.error.clear();
                         self.route(usize::from(inbound), ctx);
+                        if !inbound && self.cfg.s("/inbound/provider").is_empty() {
+                            self.route(1, ctx);
+                        }
                     }
                 }
             }

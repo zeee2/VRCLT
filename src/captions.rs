@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 pub struct Row {
     pub label: String,
     pub color: Color32,
-    original: String,
+    pub original: String,
     pub body: String,
     pub partial: bool,
 }

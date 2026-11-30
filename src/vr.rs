@@ -497,6 +497,7 @@ fn render(
         let mut review_visible = false;
         let mut last_review_gesture: Option<f32> = None;
         let mut last_history_gesture: Option<f32> = None;
+        let mut last_history_seq: u64 = 0;
         let caption_thread = Arc::new(thread::current());
         let background = eframe::egui::Color32::from_rgba_unmultiplied(10, 10, 12, 185);
         let background_rgba = background.to_srgba_unmultiplied();
@@ -618,22 +619,26 @@ fn render(
             } else {
                 pointer::Tracking::default()
             };
-            if let Some(review) = &view.review
-                && let Some(prompt) = review.snapshot()
-            {
-                if let Some(frame) = sample.input {
-                    let y = frame.stick[1];
-                    let gesture = (y.abs() > 0.6).then_some(y.signum());
-                    if frame.trigger && gesture.is_some() && gesture != last_review_gesture {
-                        review.decide(&prompt.id, y > 0.);
-                        last_review_gesture = gesture;
-                    }
-                    if !frame.trigger || y.abs() < 0.3 {
-                        last_review_gesture = None;
-                    }
+            if let Some(frame) = sample.input {
+                let y = frame.stick[1];
+                let gesture = (frame.trigger && y.abs() > 0.6).then_some(y.signum());
+                if let Some(review) = &view.review
+                    && let Some(prompt) = review.snapshot()
+                    && last_review.as_deref() == Some(prompt.id.as_str())
+                    && gesture.is_some()
+                    && gesture != last_review_gesture
+                {
+                    review.decide(&prompt.id, y > 0.);
+                    last_review_gesture = gesture;
+                } else if gesture.is_some() {
+                    // Hold state across idle frames so a stick held before a
+                    // prompt appears cannot accidentally approve or reject it.
+                    last_review_gesture = gesture;
+                } else if !frame.trigger || y.abs() < 0.3 {
+                    last_review_gesture = None;
                 }
             } else {
-                last_review_gesture = None;
+                last_review_gesture = Some(0.);
             }
             if menu.screen == Screen::History
                 && let Some(frame) = sample.input
@@ -753,41 +758,67 @@ fn render(
                 if key != last_review {
                     if let (Some(renderer), Some(prompt)) = (renderer.as_ref(), prompt.as_ref()) {
                         let width = W;
-                        let height = 520;
-                        let rows = [crate::captions::Row::new(
-                            &Caption {
-                                text: format!(
-                                    "{}\n{}\n\n{}\n{}\n\n{}\n{}",
-                                    l.t("원문", "Original", "原文", "原文"),
-                                    prompt.original,
-                                    l.t("보낼 번역", "Outgoing", "送信する訳文", "发送译文"),
-                                    prompt.translated,
-                                    l.t("역번역", "Back-translation", "逆翻訳", "回译"),
-                                    if !prompt.error.is_empty() {
-                                        l.t(
-                                            "역번역 실패 · 전송할 수 없습니다",
-                                            "Back-translation failed · cannot send",
-                                            "逆翻訳に失敗 · 送信できません",
-                                            "回译失败 · 无法发送",
-                                        )
-                                    } else if prompt.reverse.trim().is_empty() {
-                                        l.t(
-                                            "역번역 준비 중…",
-                                            "Preparing back-translation…",
-                                            "逆翻訳を準備中…",
-                                            "正在准备回译…",
-                                        )
-                                    } else {
-                                        prompt.reverse.as_str()
-                                    }
-                                ),
-                                ..Default::default()
+                        let height = 540;
+                        let reverse_text = if !prompt.error.is_empty() {
+                            l.t(
+                                "역번역 실패 · 전송할 수 없습니다",
+                                "Back-translation failed · cannot send",
+                                "逆翻訳に失敗 · 送信できません",
+                                "回译失败 · 无法发送",
+                            )
+                        } else if prompt.reverse.trim().is_empty() {
+                            l.t(
+                                "역번역 준비 중…",
+                                "Preparing back-translation…",
+                                "逆翻訳を準備中…",
+                                "正在准备回译…",
+                            )
+                        } else {
+                            prompt.reverse.as_str()
+                        };
+                        let rows = [
+                            crate::captions::Row {
+                                label: l.t("원문", "Original", "原文", "原文").into(),
+                                color: crate::theme::MUTE,
+                                original: String::new(),
+                                body: prompt.original.clone(),
+                                partial: false,
                             },
-                            l,
-                            false,
-                            false,
-                            false,
-                        )];
+                            crate::captions::Row {
+                                label: l
+                                    .t("보낼 번역", "Outgoing", "送信する訳文", "发送译文")
+                                    .into(),
+                                color: crate::theme::SKY,
+                                original: String::new(),
+                                body: prompt.translated.clone(),
+                                partial: false,
+                            },
+                            crate::captions::Row {
+                                label: l.t("역번역", "Back-translation", "逆翻訳", "回译").into(),
+                                color: if prompt.error.is_empty() {
+                                    crate::theme::MINT
+                                } else {
+                                    crate::theme::ALERT
+                                },
+                                original: String::new(),
+                                body: reverse_text.into(),
+                                partial: false,
+                            },
+                            crate::captions::Row {
+                                label: String::new(),
+                                color: crate::theme::MUTE,
+                                original: String::new(),
+                                body: l
+                                    .t(
+                                        "트리거 + 스틱 위: 전송 / 아래: 거절 (5초 후 자동 거절)",
+                                        "Trigger + Stick Up: Send / Down: Reject (5s auto reject)",
+                                        "トリガー + スティック上: 送信 / 下: 拒否 (5秒で自動拒否)",
+                                        "扳机 + 摇杆上: 发送 / 下: 拒绝 (5秒自动拒绝)",
+                                    )
+                                    .into(),
+                                partial: true,
+                            },
+                        ];
                         buffer.resize(width * height, background);
                         buffer.fill(background);
                         renderer.draw(
@@ -812,6 +843,12 @@ fn render(
                     }
                     last_review = key;
                 }
+            }
+            if (menu.screen == Screen::History || menu.dashboard == Screen::History)
+                && let Some((seq, _)) = view.history.changes(last_history_seq)
+            {
+                last_history_seq = seq;
+                menu.dirty = true;
             }
             if menu.dirty || view_changed {
                 if dash != 0 {
