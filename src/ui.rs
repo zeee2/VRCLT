@@ -648,6 +648,8 @@ impl Studio {
                 let key = self.cfg.key("kagi");
                 let model = self.cfg.kagi_model().to_owned();
                 let target = self.cfg.s("/outbound/target_language").to_owned();
+                let source_hint = self.cfg.s("/outbound/source_language").to_owned();
+                let auto_send = self.cfg.b("/review/auto_send_if_ok");
                 let review_enabled = text_only && self.cfg.b("/review/enabled");
                 let chat = self
                     .chatbox
@@ -658,11 +660,14 @@ impl Studio {
                         key.clone(),
                         model.clone(),
                         target.clone(),
+                        auto_send,
+                        source_hint.clone(),
                         chat.approved(),
                         Some(ctx.clone()),
                     ))
                 });
-                reviewer.configure(review_enabled, key, model, target);
+                reviewer.configure(review_enabled, key, model, target, auto_send, source_hint);
+                reviewer.set_backend(self.cfg.review_backend());
                 review = Some(reviewer.clone());
             } else {
                 self.chatbox.take();
@@ -2894,6 +2899,7 @@ impl eframe::App for Studio {
                         }
                     }
                 }
+                _ => {}
             }
         }
         if let Some(result) = self.installer.as_ref().and_then(|rx| rx.try_recv().ok()) {

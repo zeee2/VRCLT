@@ -52,6 +52,7 @@ impl Lang {
             Self::Zh => zh,
         }
     }
+    #[allow(dead_code)]
     pub fn step(self, i: usize) -> &'static str {
         match i {
             0 => self.t("대상 앱", "Application", "対象アプリ", "目标应用"),
@@ -138,9 +139,10 @@ impl Lang {
 pub fn engine_name(p: &str) -> &'static str {
     match p {
         "soniox" => "Soniox",
-        "gemini" => "Gemini 3.5 Live Translate",
+        "gemini" => "Gemini Live Translate",
         "openai" => "GPT Realtime (OpenAI)",
         "kagi" => "Kagi Translate",
+        "llm" => "LLM + Skill",
         _ => "Qwen LiveTranslate",
     }
 }

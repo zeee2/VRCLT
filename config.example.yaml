@@ -36,7 +36,7 @@ soniox:                      # Soniox streaming speech recognition + translation
   region: us                 # us (or "") | eu | jp | in; must match the API key's project region
   api_key: ""                # empty -> SONIOX_API_KEY env var
   model: stt-rt-v6
-  translation_backend: soniox # soniox | kagi; Soniox still handles STT/TTS
+  translation_backend: soniox # soniox | kagi | llm; Soniox still handles STT/TTS
   max_endpoint_delay_ms: 1200 # 300-3000; lower detects end-of-speech faster
   quick_endpoints: false     # true = finalize sentences sooner (Soniox's low-latency endpoint
                              # settings); long speech is split into more, shorter sentences
@@ -49,6 +49,15 @@ soniox:                      # Soniox streaming speech recognition + translation
   keep_speaker_context: true # preserve the session/IDs through short pauses
   speaker_context_idle_sec: 60.0 # disconnect after this much silence even in keep mode;
                                 # connected silence is billed; reconnect resets IDs
+
+llm:                         # fast text LLM + custom skill for Soniox STT
+  provider: gemini           # gemini | openai | openai_compatible
+  api_key: ""                # empty -> reuses Gemini/OpenAI key or env var
+  base_url: ""               # required for openai_compatible (e.g. https://api.groq.com/openai/v1)
+  model: gemini-2.5-flash-lite
+  style: friendly_vrc        # friendly_vrc | casual | polite | literal
+  custom_instructions: ""    # optional extra tone/style note
+  skill_path: ""             # empty = bundled VRChat translation skill
 
 kagi:                        # chatbox back-translation and optional Soniox translation
   api_key: ""                # empty -> KAGI_API_KEY env var
@@ -100,6 +109,16 @@ hotkeys:                       # Windows global hotkeys for PC/desktop controls
   translation_toggle: Ctrl+Alt+T
   subtitles_toggle: Ctrl+Alt+S
   translation_hold: ""         # hold to pause translation (passthrough); e.g. Ctrl+Alt+H
+  chatbox_scan: Ctrl+Alt+C     # capture & translate visible VRChat chatboxes on demand
+
+chatbox_reader:                # read & translate other players' VRChat chatboxes via screen capture
+  enabled: false               # auto-watch toggle (ON/OFF); manual scan works anytime
+  mode: vision                 # vision (multimodal LLM) | yolox_ocr (local YOLOX + Windows OCR) | ocr (Windows OCR + LLM skill)
+  interval_sec: 2.0            # auto-watch capture cadence (1.0 - 10.0 s)
+  ocr_language: auto           # auto | configured | ja | en | ko | zh-Hans | ... (used in yolox_ocr / ocr)
+  yolox_model_path: ""         # "" = auto-deploy & auto-select models/vrclt_chatbox_yolox_nano.onnx in AppData/exe dir
+  yolox_confidence: 0.75       # 0.15 - 0.95 YOLOX detection threshold
+  process: ""                  # "" = inherit /inbound/process (VRChat.exe)
 
 outbound:                 # my voice -> others (VRChat hears the translation)
   enabled: true
@@ -138,6 +157,8 @@ inbound:                  # others' voices -> me (subtitles)
 
 review:                   # headset chatbox approval panel
   enabled: true
+  backend: auto             # auto | llm | kagi
+  auto_send_if_ok: true     # auto-send to VRChat when LLM review finds no issues
   width_m: 0.55
 
 overlay:                  # subtitle overlay (SteamVR, HMD-locked)
@@ -188,7 +209,6 @@ control:                      # in-VR control via avatar parameters (OSC radial 
   feedback_chatbox: false       # legacy status messages are not sent to the chatbox
 
 ui:
-  auto_update: true           # download stable releases and install when VRCLT quits
   mode: auto                  # auto | vr | desktop
   desktop_subtitles: true     # show incoming captions over desktop apps, with mouse clicks passing through
   caption_font_size: 17       # conversation text in the console, independent of overlay.font_size

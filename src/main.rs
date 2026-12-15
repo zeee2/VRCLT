@@ -1,11 +1,13 @@
 #![windows_subsystem = "windows"]
 mod audio;
 mod captions;
+mod chatbox_reader;
 mod config;
 mod history;
 mod hotkeys;
 mod kagi;
 mod labels;
+mod llm;
 mod osc;
 mod platform;
 mod provider;
@@ -16,6 +18,7 @@ mod theme;
 mod ui;
 mod voices;
 mod vr;
+mod yolox;
 
 use eframe::egui::{IconData, ViewportBuilder};
 use std::env;

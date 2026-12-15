@@ -42,8 +42,9 @@ pub struct PendingCaption {
     pub caption: Caption,
     pub displayed: Caption,
     language: String,
+    pre_review: Option<crate::review::PreReview>,
     closed: bool,
-    /// A Kagi turn keeps the source row pending until its translation arrives.
+    /// A Kagi/LLM turn keeps the source row pending until its translation arrives.
     pub sealed: bool,
 }
 pub struct FinalCaption {
@@ -117,13 +118,14 @@ impl Transcript {
         }
     }
 
-    /// Attach a Kagi translation to the source row that was sealed for it.
+    /// Attach an external (Kagi/LLM) translation to the source row that was sealed for it.
     fn apply_translation(
         &mut self,
         source: &str,
         translated: &str,
         speaker: &str,
         language: &str,
+        pre_review: Option<crate::review::PreReview>,
         chat: Option<&ChatDisplay>,
     ) {
         if translated.trim().is_empty() {
@@ -143,6 +145,7 @@ impl Transcript {
         if let Some(index) = index {
             let p = &mut self.pending[index];
             p.caption.text.push_str(translated);
+            p.pre_review = pre_review;
             p.sealed = false;
             p.closed = true;
             p.updated = now;
@@ -156,6 +159,7 @@ impl Transcript {
                 closed: true,
                 sealed: false,
                 language: language.into(),
+                pre_review,
                 displayed: Caption::default(),
                 caption: Caption {
                     source: source.into(),
@@ -254,6 +258,7 @@ impl Transcript {
                     closed: false,
                     sealed: false,
                     language: language.to_owned(),
+                    pre_review: None,
                     displayed: Caption::default(),
                     caption: Caption {
                         speaker: speaker.into(),
@@ -304,7 +309,8 @@ impl Transcript {
             if let Some(chat) = chat
                 && !c.text.trim().is_empty()
             {
-                chat.review.offer(&c.source, &c.text, &turn.language);
+                chat.review
+                    .offer_reviewed(&c.source, &c.text, &turn.language, turn.pre_review);
             }
             if let Some(archive) = &self.archive
                 && !c.text.trim().is_empty()
@@ -325,6 +331,32 @@ impl Transcript {
             if self.history.len() > 80 {
                 self.history.pop_front();
             }
+        }
+    }
+    fn push_final_caption(&mut self, source: &str, translated: &str, speaker: &str) {
+        let now = Instant::now();
+        if let Some(archive) = &self.archive
+            && !translated.trim().is_empty()
+        {
+            archive.add(
+                if self.inbound { "inbound" } else { "outbound" },
+                source,
+                translated,
+                speaker,
+            );
+        }
+        self.history.push_back(FinalCaption {
+            started: now,
+            body_changed: now,
+            expects_translation: false,
+            caption: Caption {
+                source: source.into(),
+                text: translated.into(),
+                speaker: speaker.into(),
+            },
+        });
+        if self.history.len() > 80 {
+            self.history.pop_front();
         }
     }
     fn publish(&mut self, interval: Duration, _chat: Option<&ChatDisplay>, force: bool) -> bool {
@@ -420,6 +452,9 @@ impl Lane {
 
     pub fn alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+    pub fn needs_review(&self) -> bool {
+        self.chat.as_ref().is_some_and(|chat| chat.review.enabled())
     }
     pub fn repaint(&self) {
         self.ctx.request_repaint();
@@ -599,13 +634,21 @@ impl Lane {
         self.caption_changed();
     }
 
-    pub fn kagi_translation(&self, source: &str, translated: &str, speaker: &str, language: &str) {
+    pub fn external_translation(
+        &self,
+        source: &str,
+        translated: &str,
+        speaker: &str,
+        language: &str,
+        pre_review: Option<crate::review::PreReview>,
+    ) {
         let mut t = self.captions.lock();
         t.apply_translation(
             source,
             translated,
             speaker.trim(),
             language,
+            pre_review,
             self.chat.as_ref(),
         );
         t.publish(self.partial_interval, self.chat.as_ref(), true);
@@ -613,10 +656,32 @@ impl Lane {
         self.caption_changed();
     }
 
+    pub fn kagi_translation(&self, source: &str, translated: &str, speaker: &str, language: &str) {
+        self.external_translation(source, translated, speaker, language, None);
+    }
+
     pub fn kagi_failed(&self, speaker: &str) {
         let mut t = self.captions.lock();
         t.drop_translation(speaker.trim(), self.chat.as_ref());
         t.publish(self.partial_interval, self.chat.as_ref(), true);
+        drop(t);
+        self.caption_changed();
+    }
+
+    pub fn inject_chatbox_caption(&self, speaker: &str, original: &str, translated: &str) {
+        let original = original.trim();
+        let translated = translated.trim();
+        if translated.is_empty() {
+            return;
+        }
+        let who = speaker.trim();
+        let tag = if who.is_empty() {
+            "[Chatbox]".to_owned()
+        } else {
+            format!("[Chatbox] {who}")
+        };
+        let mut t = self.captions.lock();
+        t.push_final_caption(original, translated, &tag);
         drop(t);
         self.caption_changed();
     }

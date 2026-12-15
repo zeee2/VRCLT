@@ -41,7 +41,10 @@ fn speaker_color(id: &str) -> Color32 {
 impl Row {
     pub fn new(c: &Caption, lang: Lang, source: bool, partial: bool, outbound: bool) -> Self {
         let me = lang.t("나", "Me", "自分", "我");
-        let label = if c.speaker.is_empty() {
+        let is_chatbox = c.speaker.starts_with("[Chatbox]");
+        let label = if is_chatbox {
+            c.speaker.clone()
+        } else if c.speaker.is_empty() {
             if outbound { me.into() } else { String::new() }
         } else {
             let who = format!(
@@ -67,7 +70,9 @@ impl Row {
             } else {
                 String::new()
             },
-            color: if outbound && c.speaker.is_empty() {
+            color: if is_chatbox {
+                Color32::from_rgb(216, 180, 254)
+            } else if outbound && c.speaker.is_empty() {
                 theme::SKY
             } else {
                 speaker_color(&c.speaker)
@@ -508,5 +513,37 @@ mod tests {
             TextRenderer::pinned(scripts, false).draw(&rows, 520, 160, 23., &mut pixels);
             assert!(pixels.iter().any(|p| p.a() > 0), "{scripts:?}");
         }
+    }
+
+    #[test]
+    fn chatbox_speaker_keeps_label_without_speaker_prefix() {
+        let row = Row::new(
+            &Caption {
+                source: "V睡いくね".into(),
+                text: "V수면 갈게요".into(),
+                speaker: "[Chatbox] Momo".into(),
+            },
+            Lang::Ko,
+            true,
+            false,
+            false,
+        );
+        assert_eq!(row.label, "[Chatbox] Momo");
+        assert_eq!(row.color, Color32::from_rgb(216, 180, 254));
+        assert_eq!(row.original, "V睡いくね");
+        assert_eq!(row.body, "V수면 갈게요");
+
+        let plain = Row::new(
+            &Caption {
+                source: "Hi".into(),
+                text: "안녕".into(),
+                speaker: "[Chatbox]".into(),
+            },
+            Lang::En,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(plain.label, "[Chatbox]");
     }
 }

@@ -1,0 +1,18 @@
+# Clean-room YOLOX-Tiny training & ONNX export environment (Python 3.12 + CUDA 12.8)
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.7.0
+torchvision==0.22.0
+wheel
+setuptools
+numpy<2.5
+opencv-python
+pillow
+loguru
+tqdm
+tabulate
+psutil
+thop
+tensorboard
+pycocotools
+onnx
+onnxruntime

@@ -65,6 +65,7 @@ impl Hotkeys {
             "/hotkeys/translation_toggle",
             "/hotkeys/subtitles_toggle",
             "/hotkeys/translation_hold",
+            "/hotkeys/chatbox_scan",
         ]
         .map(|p| chord(c.s(p)));
         let in_vr = c.b("/hotkeys/enabled_in_vr");
@@ -97,6 +98,7 @@ impl Hotkeys {
                             SetTimer(ptr::null_mut(), 3, 30, None);
                             Action::Hold(true)
                         }
+                        4 => Action::ScanChatbox,
                         _ => continue,
                     }
                 } else if msg.message == WM_TIMER
@@ -110,7 +112,7 @@ impl Hotkeys {
                 let _ = tx.send(a);
                 platform::wake_console(&ctx);
             }
-            for id in 1..=3 {
+            for id in 1..=4 {
                 UnregisterHotKey(ptr::null_mut(), id);
             }
         });

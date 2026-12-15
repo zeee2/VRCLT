@@ -116,13 +116,73 @@ fn gloss(terms: &str) -> impl Iterator<Item = (&str, &str)> {
         .filter(|(a, b)| !a.is_empty() && !b.is_empty())
         .take(128)
 }
+const VRCHAT_STT_TERMS: [&str; 42] = [
+    "V睡",
+    "無言",
+    "無言勢",
+    "フルトラ",
+    "半トラ",
+    "フェイトラ",
+    "デスクトップ勢",
+    "お砂糖",
+    "お塩",
+    "おはツイ",
+    "フレプラ",
+    "フレオン",
+    "リクイン",
+    "インバイト",
+    "ジョイン",
+    "改変",
+    "アバター改変",
+    "クエ対",
+    "フォールバック",
+    "ファントムセンス",
+    "ワールド巡り",
+    "まったり",
+    "てぇてぇ",
+    "QvPen",
+    "lilToon",
+    "PhysBone",
+    "브이수면",
+    "무언세",
+    "풀트",
+    "반트",
+    "페트",
+    "데탑",
+    "오사토",
+    "프플",
+    "인바",
+    "리퀘",
+    "거울멍",
+    "월탐",
+    "퀘대",
+    "칼리브",
+    "아바타",
+    "인스턴스",
+];
+fn soniox_stt_terms(glossary: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for (src, _) in gloss(glossary) {
+        if !terms.iter().any(|existing: &String| existing == src) {
+            terms.push(src.to_owned());
+        }
+    }
+    for &term in &VRCHAT_STT_TERMS {
+        if terms.len() >= 64 {
+            break;
+        }
+        if !terms.iter().any(|existing| existing == term) {
+            terms.push(term.to_owned());
+        }
+    }
+    terms
+}
 fn setup(c: &Config, p: &str, inbound: bool, speak: bool) -> Result<Value> {
     let glossary = if inbound {
         ""
     } else {
         c.s("/outbound/glossary")
     };
-    let kagi = c.use_kagi(inbound);
     let dst = target(c, p, inbound);
     ensure!(!dst.is_empty(), "Select a target language");
     let src = lang(
@@ -179,6 +239,7 @@ fn setup(c: &Config, p: &str, inbound: bool, speak: bool) -> Result<Value> {
         }
         "soniox" => {
             let model = c.s("/soniox/model");
+            let external = c.use_kagi(inbound) || c.use_llm(inbound);
             let mut s = json!({
                 "model": model,
                 "audio_format": "pcm_s16le",
@@ -189,7 +250,7 @@ fn setup(c: &Config, p: &str, inbound: bool, speak: bool) -> Result<Value> {
                 "enable_endpoint_detection": true,
                 "max_endpoint_delay_ms": c.soniox_max_endpoint_delay_ms(),
             });
-            if !kagi {
+            if !external {
                 s["translation"] = json!({"type":"one_way","target_language":dst});
             }
             if model == "stt-rt-v6" {
@@ -202,13 +263,21 @@ fn setup(c: &Config, p: &str, inbound: bool, speak: bool) -> Result<Value> {
                 s["endpoint_sensitivity"] = json!(0.3);
                 s["max_endpoint_delay_ms"] = json!(c.soniox_max_endpoint_delay_ms().min(1500));
             }
-            if !kagi {
-                let terms: Vec<_> = gloss(glossary)
+            let mut ctx = serde_json::Map::new();
+            let stt_terms = soniox_stt_terms(glossary);
+            if !stt_terms.is_empty() {
+                ctx.insert("terms".into(), json!(stt_terms));
+            }
+            if !external {
+                let pairs: Vec<_> = gloss(glossary)
                     .map(|(a, b)| json!({"source":a,"target":b}))
                     .collect();
-                if !terms.is_empty() {
-                    s["context"] = json!({"translation_terms":terms});
+                if !pairs.is_empty() {
+                    ctx.insert("translation_terms".into(), json!(pairs));
                 }
+            }
+            if !ctx.is_empty() {
+                s["context"] = Value::Object(ctx);
             }
             Ok(s)
         }
@@ -311,8 +380,14 @@ pub async fn supervise(cfg: Config, lane: Arc<Lane>, speak: bool) {
     let p = cfg.engine(lane.inbound);
     let key = cfg.key(p);
     let kagi_enabled = cfg.use_kagi(lane.inbound);
+    let llm_enabled = cfg.use_llm(lane.inbound);
     if kagi_enabled && cfg.key("kagi").is_empty() {
         *lane.issue.lock() = "Kagi Translate API key is empty.".into();
+        lane.phase(Phase::Stopped);
+        return;
+    }
+    if llm_enabled && !cfg.llm_ready() {
+        *lane.issue.lock() = "LLM API key, base URL, or model is missing.".into();
         lane.phase(Phase::Stopped);
         return;
     }
@@ -365,7 +440,7 @@ pub async fn supervise(cfg: Config, lane: Arc<Lane>, speak: bool) {
             lane.issue.lock().clear();
             lane.phase(Phase::Live);
             let (tx, rx) = mpsc::channel(128);
-            let (kagi_tx, kagi_rx) = if kagi_enabled {
+            let (kagi_tx, kagi_rx) = if kagi_enabled || llm_enabled {
                 let (tx, rx) = mpsc::channel(8);
                 (Some(tx), Some(rx))
             } else {
@@ -373,25 +448,47 @@ pub async fn supervise(cfg: Config, lane: Arc<Lane>, speak: bool) {
             };
             let kagi_task = kagi_rx.map(|rx| {
                 let tts = speak.then(|| tx.clone());
-                tokio::spawn(kagi_turns(
-                    cfg.clone(),
-                    lane.clone(),
-                    cfg.key("kagi"),
-                    cfg.kagi_model().into(),
-                    if lane.inbound {
-                        String::new()
-                    } else {
-                        cfg.s("/outbound/glossary").into()
-                    },
-                    cfg.s(if lane.inbound {
+                let glossary: String = if lane.inbound {
+                    String::new()
+                } else {
+                    cfg.s("/outbound/glossary").into()
+                };
+                let target: String = cfg
+                    .s(if lane.inbound {
                         "/inbound/target_language"
                     } else {
                         "/outbound/target_language"
                     })
-                    .into(),
-                    rx,
-                    tts,
-                ))
+                    .into();
+                if llm_enabled {
+                    let source_hint: String = cfg
+                        .s(if lane.inbound {
+                            "/inbound/source_language"
+                        } else {
+                            "/outbound/source_language"
+                        })
+                        .into();
+                    tokio::spawn(llm_turns(
+                        cfg.clone(),
+                        lane.clone(),
+                        glossary,
+                        target,
+                        source_hint,
+                        rx,
+                        tts,
+                    ))
+                } else {
+                    tokio::spawn(kagi_turns(
+                        cfg.clone(),
+                        lane.clone(),
+                        cfg.key("kagi"),
+                        cfg.kagi_model().into(),
+                        glossary,
+                        target,
+                        rx,
+                        tts,
+                    ))
+                }
             });
             let run = stream(&cfg, p, &lane, speak, &mut ws, tx, kagi_tx, &mut sent_voice);
             if speak && p == "soniox" {
@@ -1064,6 +1161,102 @@ async fn publish_kagi(
     l.alive()
 }
 
+async fn llm_turns(
+    c: Config,
+    l: Arc<Lane>,
+    glossary: String,
+    target: String,
+    source_hint: String,
+    mut rx: mpsc::Receiver<KagiTurn>,
+    tts: Option<mpsc::Sender<Option<String>>>,
+) {
+    let client_res = crate::llm::Llm::from_config(&c, &glossary).map(Arc::new);
+    let init_err = client_res.as_ref().err().map(|e| format!("{e:#}"));
+    let client = client_res.ok();
+    let with_review = !l.inbound && l.needs_review();
+    let mut pending: FuturesOrdered<
+        tokio::task::JoinHandle<(KagiTurn, Result<crate::llm::LlmOutput>)>,
+    > = FuturesOrdered::new();
+    loop {
+        tokio::select! {
+            item = rx.recv(), if pending.len() < 2 => {
+                let Some(turn) = item else { break };
+                let client = client.clone();
+                let init_err = init_err.clone();
+                let target = target.clone();
+                let source_hint = source_hint.clone();
+                pending.push_back(tokio::spawn(async move {
+                    let result = match client {
+                        Some(client) => {
+                            let lang = if !turn.language.trim().is_empty()
+                                && !turn.language.trim().eq_ignore_ascii_case("und")
+                            {
+                                turn.language.as_str()
+                            } else {
+                                source_hint.as_str()
+                            };
+                            client
+                                .translate(&turn.source, lang, &target, with_review)
+                                .await
+                        }
+                        None => Err(anyhow!(
+                            "{}",
+                            init_err.as_deref().unwrap_or("LLM client is not configured.")
+                        )),
+                    };
+                    (turn, result)
+                }));
+            }
+            Some(joined) = pending.next() => {
+                if !publish_llm(&l, &tts, joined).await {
+                    break;
+                }
+            }
+        }
+        if !l.alive() {
+            break;
+        }
+    }
+    while let Some(joined) = pending.next().await {
+        if !publish_llm(&l, &tts, joined).await {
+            break;
+        }
+    }
+}
+
+async fn publish_llm(
+    l: &Lane,
+    tts: &Option<mpsc::Sender<Option<String>>>,
+    joined: Result<(KagiTurn, Result<crate::llm::LlmOutput>), tokio::task::JoinError>,
+) -> bool {
+    let Ok((turn, result)) = joined else {
+        return false;
+    };
+    match result {
+        Ok(out) if !out.translation.trim().is_empty() => {
+            l.issue.lock().clear();
+            let text = out.translation;
+            l.external_translation(
+                &turn.source,
+                &text,
+                &turn.speaker,
+                &turn.language,
+                out.review,
+            );
+            if let Some(tts) = tts {
+                let _ = tts.try_send(Some(text));
+                let _ = tts.try_send(None);
+            }
+        }
+        Ok(_) => l.kagi_failed(&turn.speaker),
+        Err(error) => {
+            *l.issue.lock() = format!("LLM: {error:#}");
+            l.kagi_failed(&turn.speaker);
+        }
+    }
+    l.alive()
+}
+
 async fn speech(
     c: &Config,
     l: &Lane,
@@ -1266,6 +1459,21 @@ mod tests {
         assert!(captions.pending.is_empty());
         assert_eq!(captions.history.back().unwrap().caption.text, "안녕");
         assert_eq!(captions.history.back().unwrap().caption.speaker, "1");
+    }
+
+    #[test]
+    fn soniox_llm_setup_omits_translation_uses_endpoint_delay_and_vrchat_terms() {
+        let mut cfg = Config::default();
+        cfg.data["provider"] = "soniox".into();
+        cfg.data["soniox"]["translation_backend"] = "llm".into();
+        cfg.data["soniox"]["max_endpoint_delay_ms"] = 900.into();
+        cfg.data["outbound"]["glossary"] = "V睡=VR sleep\nfoo=bar".into();
+        let frame = setup(&cfg, "soniox", false, false).unwrap();
+        assert!(frame.get("translation").is_none());
+        assert_eq!(frame["max_endpoint_delay_ms"], 900);
+        let terms = frame["context"]["terms"].as_array().unwrap();
+        assert!(terms.iter().any(|v| v == "V睡"));
+        assert!(terms.iter().any(|v| v == "無言勢"));
     }
 
     #[test]
@@ -1810,6 +2018,75 @@ mod tests {
         ensure!(
             *lane.phase.lock() == Phase::Listening,
             "Session did not return to idle"
+        );
+        Ok(())
+    }
+
+    /// Speaks a recording into a real session and prints when each caption change and the
+    /// translated voice arrive, so end-of-sentence handling can be timed per engine.
+    #[tokio::test]
+    #[ignore = "Uses a real session with the saved key: VRCLT_LIVE_PCM (mono speech at 16 kHz, 24 kHz for openai), optional VRCLT_LIVE_ENGINE, _MODEL, _TARGET, _SENTENCES, _LISTEN_SEC"]
+    async fn live_session_delivers_the_whole_translation() -> Result<()> {
+        let var = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
+        let pcm = std::fs::read(std::env::var_os("VRCLT_LIVE_PCM").context("Missing speech")?)?;
+        let mut cfg = Config::load(&Config::path())?;
+        let engine = var("VRCLT_LIVE_ENGINE", "gemini");
+        let rate = if engine == "openai" { 24000 } else { 16000 };
+        cfg.data["provider"] = engine.into();
+        cfg.data["outbound"]["target_language"] = var("VRCLT_LIVE_TARGET", "ko").into();
+        cfg.data["outbound"]["glossary"] = "".into();
+        if let Ok(model) = std::env::var("VRCLT_LIVE_MODEL") {
+            cfg.data["model"] = model.into();
+        }
+        let listen = Duration::from_secs_f64(var("VRCLT_LIVE_LISTEN_SEC", "9").parse()?);
+        let lane = Arc::new(Lane::new(false, rate, true, Default::default(), None, None));
+        let session = tokio::spawn(supervise(cfg, lane.clone(), true));
+        for sentence in 1..=var("VRCLT_LIVE_SENTENCES", "1").parse::<u32>()? {
+            let start = Instant::now();
+            for (i, frame) in pcm.chunks(rate * 32 / 1000).enumerate() {
+                *lane.last_voice.lock() = Some(Instant::now());
+                lane.input.push(frame);
+                lane.wake.notify_one();
+                let next = start + Duration::from_millis(16) * (i as u32 + 1);
+                tokio::time::sleep_until(next.into()).await;
+            }
+            let spoken = Instant::now();
+            let at = |t: Instant| t.duration_since(spoken).as_secs_f64();
+            let (mut shown, mut first_voice, mut last_voice) = (String::new(), None, None);
+            while spoken.elapsed() < listen {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let t = lane.captions.lock();
+                let rows = t.history.iter().map(|r| &r.caption);
+                let text: String = rows
+                    .chain(t.pending.iter().map(|r| &r.caption))
+                    .map(|c| c.text.as_str())
+                    .collect();
+                drop(t);
+                if text != shown {
+                    println!("sentence {sentence} {:+.2}s: {text}", at(Instant::now()));
+                    shown = text;
+                }
+                let audio = lane.tts.drain();
+                let samples = audio
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]));
+                if samples.map(|v| v.unsigned_abs()).max() > Some(400) {
+                    first_voice.get_or_insert(Instant::now());
+                    last_voice = Some(Instant::now());
+                }
+            }
+            println!(
+                "sentence {sentence}: translated voice from {:+.2?}s to {:+.2?}s after the speech ended",
+                first_voice.map(at),
+                last_voice.map(at)
+            );
+        }
+        session.abort();
+        let issue = lane.issue.lock().clone();
+        ensure!(issue.is_empty(), "Session failed: {issue}");
+        ensure!(
+            !lane.captions.lock().history.is_empty(),
+            "No finished caption"
         );
         Ok(())
     }

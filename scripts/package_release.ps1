@@ -22,7 +22,11 @@ try {
     try {
         $archive = [IO.Compression.ZipFile]::Open($tmp, 'Create')
         try {
-            $files = [ordered]@{ "vrclt/vrclt.exe" = $exe; "vrclt/LICENSE.txt" = "$root/LICENSE" }
+            $files = [ordered]@{
+                "vrclt/vrclt.exe" = $exe
+                "vrclt/LICENSE.txt" = "$root/LICENSE"
+                "vrclt/models/vrclt_chatbox_yolox_nano.onnx" = "$root/assets/models/vrclt_chatbox_yolox_nano.onnx"
+            }
             foreach ($file in (Get-ChildItem -File -Path licenses/*.txt,assets/fonts/LICENSE-*.txt)) {
                 $files["vrclt/licenses/" + $file.Name] = $file.FullName
             }

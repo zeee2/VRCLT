@@ -52,3 +52,11 @@ PLAN.md
 /target/
 
 /output/
+
+# Local YOLOX training workspace & artifacts
+.venv-yolox/
+.yolox-src/
+tools/yolox_train/weights/
+tools/yolox_train/dataset/
+tools/yolox_train/dataset_real/
+tools/yolox_train/runs/

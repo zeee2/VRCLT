@@ -13,6 +13,10 @@ pub const GEMINI_MODELS: [(&str, &str); 2] = [
     ("gemini-3.5-live-translate-preview", "3.5 Live Translate"),
 ];
 pub const KAGI_MODELS: [&str; 3] = ["basic", "standard", "best"];
+pub const LLM_PROVIDERS: [&str; 3] = crate::llm::PROVIDERS;
+pub const LLM_STYLES: [&str; 4] = crate::llm::STYLES;
+pub const CHATBOX_READER_MODES: [&str; 3] = ["vision", "yolox_ocr", "ocr"];
+pub const REVIEW_BACKENDS: [&str; 3] = ["auto", "llm", "kagi"];
 
 #[derive(Clone)]
 pub struct Config {
@@ -217,6 +221,9 @@ impl Config {
     pub fn use_kagi(&self, inbound: bool) -> bool {
         self.engine(inbound) == "soniox" && self.s("/soniox/translation_backend") == "kagi"
     }
+    pub fn use_llm(&self, inbound: bool) -> bool {
+        self.engine(inbound) == "soniox" && self.s("/soniox/translation_backend") == "llm"
+    }
     pub fn soniox_max_endpoint_delay_ms(&self) -> u64 {
         self.n("/soniox/max_endpoint_delay_ms", 1200.0)
             .clamp(300.0, 3000.0)
@@ -228,6 +235,85 @@ impl Config {
             model
         } else {
             "standard"
+        }
+    }
+    pub fn llm_provider(&self) -> &str {
+        let provider = self.s("/llm/provider");
+        if LLM_PROVIDERS.contains(&provider) {
+            provider
+        } else {
+            "gemini"
+        }
+    }
+    pub fn llm_style(&self) -> &str {
+        let style = self.s("/llm/style");
+        if LLM_STYLES.contains(&style) {
+            style
+        } else {
+            "friendly_vrc"
+        }
+    }
+    pub fn llm_model(&self) -> String {
+        let model = self.s("/llm/model");
+        if model.is_empty() {
+            crate::llm::default_model_for(self.llm_provider()).into()
+        } else {
+            model.into()
+        }
+    }
+    pub fn llm_key(&self) -> String {
+        let saved = self.s("/llm/api_key");
+        if !saved.is_empty() {
+            return saved.into();
+        }
+        match self.llm_provider() {
+            "gemini" => self.key("gemini"),
+            "openai" => self.key("openai"),
+            _ => env::var("LLM_API_KEY").unwrap_or_default().trim().into(),
+        }
+    }
+    pub fn llm_ready(&self) -> bool {
+        let model = self.llm_model();
+        if model.is_empty() {
+            return false;
+        }
+        match self.llm_provider() {
+            "openai_compatible" => !self.s("/llm/base_url").is_empty(),
+            _ => !self.llm_key().is_empty(),
+        }
+    }
+    pub fn chatbox_reader_mode(&self) -> &str {
+        match self.s("/chatbox_reader/mode") {
+            "yolox_ocr" => "yolox_ocr",
+            "ocr" => "ocr",
+            _ => "vision",
+        }
+    }
+    pub fn chatbox_reader_interval_sec(&self) -> f64 {
+        self.n("/chatbox_reader/interval_sec", 2.0).clamp(1.0, 10.0)
+    }
+    pub fn chatbox_reader_yolox_confidence(&self) -> f32 {
+        self.n("/chatbox_reader/yolox_confidence", 0.75)
+            .clamp(0.15, 0.95) as f32
+    }
+    pub fn chatbox_reader_process(&self) -> &str {
+        let custom = self.s("/chatbox_reader/process");
+        if !custom.is_empty() {
+            return custom;
+        }
+        let inbound = self.s("/inbound/process");
+        if !inbound.is_empty() {
+            inbound
+        } else {
+            "VRChat.exe"
+        }
+    }
+    pub fn review_backend(&self) -> &str {
+        let backend = self.s("/review/backend");
+        if REVIEW_BACKENDS.contains(&backend) {
+            backend
+        } else {
+            "auto"
         }
     }
     pub fn speaker_ids(&self, engine: &str) -> bool {
@@ -303,5 +389,75 @@ mod tests {
         fs::write(&path, "[").unwrap();
         assert!(Config::load(&path).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "[");
+    }
+
+    #[test]
+    fn llm_config_fallbacks_and_endpoint_clamping() {
+        let mut cfg = Config::default();
+        assert!(!cfg.use_llm(false));
+        assert_eq!(cfg.soniox_max_endpoint_delay_ms(), 1200);
+        cfg.data["soniox"]["max_endpoint_delay_ms"] = 100.into();
+        assert_eq!(cfg.soniox_max_endpoint_delay_ms(), 300);
+        cfg.data["soniox"]["max_endpoint_delay_ms"] = 5000.into();
+        assert_eq!(cfg.soniox_max_endpoint_delay_ms(), 3000);
+
+        cfg.data["provider"] = "soniox".into();
+        cfg.data["soniox"]["translation_backend"] = "llm".into();
+        assert!(cfg.use_llm(false));
+        assert!(cfg.use_llm(true));
+
+        cfg.data["api_key"] = "gem-key".into();
+        assert_eq!(cfg.llm_provider(), "gemini");
+        assert_eq!(cfg.llm_key(), "gem-key");
+        assert!(cfg.llm_ready());
+
+        cfg.data["llm"]["provider"] = "openai".into();
+        cfg.data["llm"]["model"] = "".into();
+        cfg.data["openai"]["api_key"] = "oa-key".into();
+        assert_eq!(cfg.llm_model(), "gpt-4.1-nano");
+        assert_eq!(cfg.llm_key(), "oa-key");
+        assert!(cfg.llm_ready());
+
+        cfg.data["llm"]["provider"] = "openai_compatible".into();
+        cfg.data["llm"]["base_url"] = "".into();
+        assert!(!cfg.llm_ready());
+        cfg.data["llm"]["base_url"] = "http://localhost:11434/v1".into();
+        cfg.data["llm"]["model"] = "qwen2.5:7b".into();
+        assert!(cfg.llm_ready());
+    }
+
+    #[test]
+    fn chatbox_reader_config_defaults_and_clamping() {
+        let mut cfg = Config::default();
+        assert!(!cfg.b("/chatbox_reader/enabled"));
+        assert_eq!(cfg.chatbox_reader_mode(), "vision");
+        assert_eq!(cfg.chatbox_reader_interval_sec(), 2.0);
+        assert!((cfg.chatbox_reader_yolox_confidence() - 0.75).abs() < 1e-6);
+        assert_eq!(cfg.chatbox_reader_process(), "VRChat.exe");
+        assert_eq!(cfg.s("/hotkeys/chatbox_scan"), "Ctrl+Alt+C");
+
+        cfg.data["chatbox_reader"]["mode"] = "yolox_ocr".into();
+        cfg.data["chatbox_reader"]["yolox_confidence"] = 0.05.into();
+        assert_eq!(cfg.chatbox_reader_mode(), "yolox_ocr");
+        assert!((cfg.chatbox_reader_yolox_confidence() - 0.15).abs() < 1e-6);
+
+        cfg.data["chatbox_reader"]["yolox_confidence"] = 1.5.into();
+        assert!((cfg.chatbox_reader_yolox_confidence() - 0.95).abs() < 1e-6);
+
+        cfg.data["chatbox_reader"]["mode"] = "ocr".into();
+        cfg.data["chatbox_reader"]["interval_sec"] = 0.2.into();
+        assert_eq!(cfg.chatbox_reader_mode(), "ocr");
+        assert_eq!(cfg.chatbox_reader_interval_sec(), 1.0);
+
+        cfg.data["chatbox_reader"]["interval_sec"] = 30.0.into();
+        assert_eq!(cfg.chatbox_reader_interval_sec(), 10.0);
+
+        cfg.data["chatbox_reader"]["mode"] = "unknown".into();
+        assert_eq!(cfg.chatbox_reader_mode(), "vision");
+
+        cfg.data["inbound"]["process"] = "CustomGame.exe".into();
+        assert_eq!(cfg.chatbox_reader_process(), "CustomGame.exe");
+        cfg.data["chatbox_reader"]["process"] = "VRChatOverride.exe".into();
+        assert_eq!(cfg.chatbox_reader_process(), "VRChatOverride.exe");
     }
 }
