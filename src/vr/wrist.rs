@@ -1,942 +1,319 @@
 pub(super) use super::panel_ui::Layout;
 #[cfg(test)]
 use super::panel_ui::Part;
-use super::panel_ui::{ACTIVE_TINT, GLASS_BG, GLASS_RIM, Icon, PLATTER, WELL, r};
+use super::panel_ui::{
+    Icon, VR_ACCENT, VR_ACCENT_TEXT, VR_ACCENT_TINT, VR_ACTIVE, VR_CARD, VR_CTA_BG, VR_CTA_FG,
+    VR_DISABLED, VR_MUTED, VR_PANEL, VR_ROSE_BG, VR_ROSE_FG, VR_SECONDARY, VR_TEXT, VR_TEXT_SUB,
+    VR_WELL, r,
+};
 use super::{
-    Panel, View,
-    menu::{Command, Menu, MicStatus},
+    View,
+    menu::{Command, Menu},
 };
-use crate::{
-    labels::{LANGUAGES, Lang, lang_name},
-    theme::{BLUE, GREEN, MUTE, PRIMARY_FILL, SKY, TEXT},
-};
-use eframe::egui::Color32;
-pub const WIDTH: i32 = 720;
-pub const HEIGHT: i32 = 480;
+use crate::labels::{LANGUAGES, Lang};
 
+/// Surface A — Compact Wrist Overlay (`480 × 360 px`, default `0.14 m`).
+pub const WIDTH: i32 = 480;
+pub const HEIGHT: i32 = 360;
+
+/// Unified VR Console screens (shared by In-World Popup & SteamVR Dashboard).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Live,
-    Settings,
+    History,
     Captions,
-    Placement,
+    CaptionDisplaySettings,
+    ChatboxReaderSettings,
+    ReviewSettings,
+    Audio,
     Microphones,
     Voice { page: usize },
+    Placement,
+    Engines,
     Languages { inbound: bool, page: usize },
-    Interface,
-    History,
-    Engines { inbound: bool },
 }
+
 impl Layout {
-    fn header(&mut self, menu: &Menu, v: &View, l: Lang) {
-        self.surface(r(0, 0, WIDTH, HEIGHT), 26, GLASS_BG, Some(GLASS_RIM), None);
-        self.icon(24, 21, 38, Icon::Brand, SKY);
-        self.label(r(72, 13, 112, 52), "VRCLT", 36, true, TEXT);
-        self.fill(r(194, 24, 1, 30), 0, GLASS_RIM);
-        let section = match menu.screen {
-            Screen::Live => match v.cfg.engine(false) {
-                "soniox" => "Soniox",
-                "openai" => "GPT",
-                "qwen" => "Qwen",
-                _ => "Gemini",
-            },
-            Screen::Settings => l.t("설정", "Settings", "設定", "设置"),
-            Screen::Captions => l.t("자막 설정", "Caption settings", "字幕設定", "字幕设置"),
-            Screen::Placement => l.t("패널 배치", "Panel placement", "パネル配置", "面板位置"),
-            Screen::Microphones => l.t("마이크", "Microphone", "マイク", "麦克风"),
-            Screen::Voice { .. } => l.voice_output(),
-            Screen::Interface => l.t("화면 언어", "Interface language", "表示言語", "界面语言"),
-            Screen::Languages { inbound, .. } => {
-                if inbound {
-                    l.incoming()
-                } else {
-                    l.out()
-                }
-            }
-            Screen::History => l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"),
-            Screen::Engines { inbound } => {
-                if inbound {
-                    l.t("자막 엔진", "Caption engine", "字幕エンジン", "字幕引擎")
-                } else {
-                    l.t(
-                        "내 말 번역 엔진",
-                        "Voice engine",
-                        "自分の翻訳エンジン",
-                        "语音翻译引擎",
-                    )
-                }
-            }
-        };
-        self.label(
-            r(
-                218,
-                13,
-                if menu.screen == Screen::Live {
-                    139
-                } else {
-                    450
-                },
-                54,
-            ),
-            section,
-            if menu.screen == Screen::Live { 27 } else { 31 },
-            true,
-            if menu.screen == Screen::Live {
-                MUTE
-            } else {
-                TEXT
-            },
-        );
-        if menu.screen == Screen::Live {
-            self.fill(r(374, 34, 10, 10), 5, if v.running { GREEN } else { MUTE });
-            self.label(
-                r(394, 16, 116, 46),
-                if v.running {
-                    l.t("통역 중", "Running", "通訳中", "翻译中")
-                } else {
-                    l.t("대기 중", "Standby", "待機中", "待机中")
-                },
-                23,
-                false,
-                if v.running { GREEN } else { MUTE },
-            );
-            let (label, id) = if v.running {
-                (l.t("재시작", "Restart", "再起動", "重启"), Icon::Restart)
-            } else {
-                (l.start(), Icon::Play)
-            };
-            self.surface(
-                r(520, 14, 176, 52),
-                26,
-                if v.running { PLATTER } else { PRIMARY_FILL },
-                Some(if v.running { GLASS_RIM } else { BLUE }),
-                Some(Command::Session),
-            );
-            let fg = if v.running { TEXT } else { Color32::WHITE };
-            self.icon(540, 28, 24, id, fg);
-            self.center(r(568, 16, 114, 48), label, 26, true, fg);
-        }
-        self.fill(r(20, 79, WIDTH - 40, 1), 0, GLASS_RIM);
-    }
-    fn footer(&mut self, screen: Screen, l: Lang) {
-        self.fill(r(24, 394, 672, 1), 0, GLASS_RIM);
-        let live = matches!(screen, Screen::Live | Screen::Languages { .. });
-        let history = screen == Screen::History;
-        let settings = !live && !history;
-        for (i, id, label, dest, active) in [
-            (
-                0,
-                Icon::Talk,
-                l.t("콘솔", "Console", "コンソール", "控制台"),
-                Screen::Live,
-                live,
-            ),
-            (
-                1,
-                Icon::History,
-                l.t("번역 기록", "History", "履歴", "记录"),
-                Screen::History,
-                history,
-            ),
-            (
-                2,
-                Icon::Settings,
-                l.t("설정", "Settings", "設定", "设置"),
-                Screen::Settings,
-                settings,
-            ),
-        ] {
-            let x = 24 + i * 228;
-            self.surface(
-                r(x, 406, 216, 54),
-                18,
-                if active { ACTIVE_TINT } else { WELL },
-                Some(if active { BLUE } else { GLASS_RIM }),
-                Some(Command::Open(dest)),
-            );
-            self.icon(x + 22, 421, 24, id, if active { SKY } else { MUTE });
-            self.center(
-                r(x + 52, 408, 148, 50),
-                label,
-                25,
-                true,
-                if active { TEXT } else { MUTE },
-            );
-        }
-    }
-    fn live(&mut self, v: &View, l: Lang) {
+    /// Builds the compact `480 × 360` Wrist Overlay:
+    /// - Compact Header: VRCLT mark + live dot + mic bar + `시작/중지`
+    /// - a. `내 말 번역`: master switch + `목소리 | 텍스트` + `챗박스 전송` & `전송 전 검수`
+    /// - b. `상대방 자막`: master switch + `챗박스 번역`
+    /// - c. Bottom Bar: `번역기록` | `콘솔 열기/닫기` | `검수`
+    pub fn build(m: &Menu, v: &View, l: Lang) -> Self {
+        let mut ui = Self::new(WIDTH, HEIGHT);
         let c = &v.cfg;
         let vrchat = c.s("/app/mode") == "vrchat";
-        if vrchat {
-            self.label(
-                r(24, 98, 151, 51),
-                l.t("보내는 방식", "Send as", "送信方法", "发送方式"),
-                24,
-                false,
-                MUTE,
-            );
-            let text = v.cable.text_only(c);
-            for (x, on, id, title) in [
-                (180, false, Icon::Voice, v.cable.voice_label(l)),
-                (
-                    443,
-                    true,
-                    Icon::Text,
-                    l.t("텍스트 모드", "Text only", "テキストモード", "文本模式"),
-                ),
-            ] {
-                let selected = on == text;
-                self.surface(
-                    r(x, 96, 253, 56),
-                    16,
-                    if selected { ACTIVE_TINT } else { WELL },
-                    Some(if selected { BLUE } else { GLASS_RIM }),
-                    Command::TextOnly(on).into(),
-                );
-                self.icon(x + 17, 111, 24, id, if selected { SKY } else { MUTE });
-                self.center(
-                    r(x + 48, 98, 190, 52),
-                    title,
-                    26,
-                    true,
-                    if selected { TEXT } else { MUTE },
-                );
-            }
-        }
-        let y = if vrchat { 168 } else { 100 };
-        for (i, accent, title) in [
+        let out_on = c.b("/dashboard/translation_on");
+        let in_on = c.b("/dashboard/subtitles_on");
+        let text_mode = v.cable.text_only(c);
+
+        // Outer borderless Nocturnal Slate-Indigo glass shell.
+        ui.card(r(0, 0, WIDTH, HEIGHT), 20, VR_PANEL, None);
+
+        // ── Compact Header (y = 12..54) ──────────────────────────────────────
+        ui.icon(16, 21, 24, Icon::Brand, VR_TEXT);
+        ui.label(r(46, 17, 74, 32), "VRCLT", 20, true, VR_TEXT);
+        ui.fill(
+            r(124, 29, 8, 8),
+            4,
+            if v.running { VR_ACCENT } else { VR_MUTED },
+        );
+        ui.mic_bar(r(140, 27, 152, 12), m.mic_level, v.running);
+
+        let (cta_bg, cta_fg, cta_icon, cta_label) = if v.running {
             (
-                0,
-                SKY,
-                l.t("내 말 번역", "My voice", "自分の音声", "我的语音"),
-            ),
-            (
-                1,
-                GREEN,
-                l.t("상대방 자막", "Their captions", "相手の字幕", "对方字幕"),
-            ),
-        ] {
-            let inbound = i == 1;
-            let x = 24 + i * 344;
-            let width = 328;
-            let on = c.b(if inbound {
-                "/dashboard/subtitles_on"
-            } else {
-                "/dashboard/translation_on"
-            });
-            let code = c.s(if inbound {
-                "/inbound/target_language"
-            } else {
-                "/outbound/target_language"
-            });
-            self.surface(r(x, y, width, 378 - y), 20, PLATTER, Some(GLASS_RIM), None);
-            self.button(
-                r(x + 6, y + 6, width - 12, 66),
-                PLATTER,
-                None,
-                Command::Lane(i as usize),
-            );
-            self.fill(r(x + 16, y + 29, 10, 18), 5, accent);
-            self.label(r(x + 34, y + 9, 174, 58), title, 29, true, TEXT);
-            self.center(
-                r(x + 206, y + 10, 49, 56),
-                if on {
-                    l.t("켬", "On", "オン", "开")
-                } else {
-                    l.t("끔", "Off", "オフ", "关")
-                },
-                21,
-                true,
-                if on { accent } else { MUTE },
-            );
-            self.toggle(x + width - 71, y + 24, on, accent);
-            self.fill(r(x + 16, y + 76, width - 32, 1), 0, GLASS_RIM);
-            let languages = available(v, inbound);
-            let page = languages.iter().position(|s| *s == code).unwrap_or(0) / 9;
-            let top = y + 85;
-            let height = 378 - top - 12;
-            self.surface(
-                r(x + 12, top, width - 24, height),
-                16,
-                WELL,
-                Some(GLASS_RIM),
-                Some(Command::Open(Screen::Languages { inbound, page })),
-            );
-            self.label(
-                r(x + 28, top + 7, width - 60, 32),
-                l.t("번역할 언어", "Translate into", "翻訳先", "目标语言"),
-                21,
-                false,
-                MUTE,
-            );
-            self.label(
-                r(x + 28, top + 36, width - 85, height - 40),
-                lang_name(code),
-                40,
-                true,
-                TEXT,
-            );
-            self.icon(
-                x + width - 52,
-                top + height / 2 - 2,
-                24,
-                Icon::Chevron,
-                accent,
-            );
-        }
-    }
-    fn settings(&mut self, v: &View, l: Lang) {
-        for (i, inbound) in [false, true].into_iter().enumerate() {
-            let x = 24 + i as i32 * 344;
-            self.surface(
-                r(x, 92, 328, 64),
-                16,
-                PLATTER,
-                Some(GLASS_RIM),
-                Some(Command::Open(Screen::Engines { inbound })),
-            );
-            self.icon(
-                x + 16,
-                111,
-                26,
-                Icon::Engine,
-                if inbound { GREEN } else { SKY },
-            );
-            self.label(
-                r(x + 54, 96, 190, 56),
-                if inbound {
-                    l.t("자막 엔진", "Caption engine", "字幕エンジン", "字幕引擎")
-                } else {
-                    l.t("내 말 엔진", "Voice engine", "自分のエンジン", "语音引擎")
-                },
-                24,
-                true,
-                TEXT,
-            );
-            self.center(
-                r(x + 242, 98, 72, 52),
-                &crate::labels::engine_name(v.cfg.engine(inbound)),
-                17,
-                true,
-                if inbound { GREEN } else { SKY },
-            );
-        }
-        for (i, (id, label, screen, color)) in [
-            (
-                Icon::Captions,
-                l.t("자막 설정", "Captions", "字幕設定", "字幕设置"),
-                Screen::Captions,
-                SKY,
-            ),
-            (
-                Icon::Placement,
-                l.t("패널 배치", "Panel placement", "パネル配置", "面板位置"),
-                Screen::Placement,
-                GREEN,
-            ),
-            (
-                Icon::Mic,
-                l.t("마이크", "Microphone", "マイク", "麦克风"),
-                Screen::Microphones,
-                GREEN,
-            ),
-            (
-                Icon::Globe,
-                l.t("화면 언어", "Interface language", "表示言語", "界面语言"),
-                Screen::Interface,
-                SKY,
-            ),
-            (
-                Icon::Voice,
-                l.voice_output(),
-                Screen::Voice { page: 0 },
-                SKY,
-            ),
-            (
-                Icon::History,
-                l.t("번역 기록", "History", "翻訳履歴", "翻译记录"),
-                Screen::History,
-                GREEN,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = 24 + (i % 2) as i32 * 344;
-            let y = 166 + (i / 2) as i32 * 74;
-            self.surface(
-                r(x, y, 328, 64),
-                16,
-                PLATTER,
-                Some(GLASS_RIM),
-                Some(Command::Open(screen)),
-            );
-            self.icon(x + 16, y + 19, 26, id, color);
-            self.label(r(x + 54, y + 4, 250, 56), label, 25, true, TEXT);
-        }
-    }
-    fn voice(&mut self, v: &View, l: Lang, page: usize) {
-        if v.cable != crate::setup::Cable::Ready {
-            self.label(r(27, 112, 663, 59), "VB-Audio Cable", 35, true, TEXT);
-            self.label(r(27, 182, 663, 59), v.cable.guidance(l), 23, false, TEXT);
-            return;
-        }
-        let volume = v.cfg.voice_volume();
-        if v.cfg.b("/outbound/text_only") {
-            self.label(r(27, 88, 355, 36), l.voice_volume(), 30, true, TEXT);
-            self.label(
-                r(27, 124, 370, 28),
-                l.text_only_audio_hint(),
-                19,
-                false,
-                MUTE,
-            );
-        } else {
-            self.label(r(27, 93, 355, 57), l.voice_volume(), 31, true, TEXT);
-        }
-        self.icon_button(
-            r(405, 94, 64, 55),
-            Icon::Minus,
-            (volume > 0).then_some(Command::Volume(-10)),
-        );
-        self.center(r(474, 94, 148, 55), &format!("{volume}%"), 35, true, SKY);
-        self.icon_button(
-            r(630, 94, 66, 55),
-            Icon::Plus,
-            (volume < 200).then_some(Command::Volume(10)),
-        );
-        let current =
-            crate::setup::selected_output(&v.outputs, v.cfg.s("/outbound/monitor_device"));
-        let mut names: Vec<_> = v.outputs.iter().map(String::as_str).collect();
-        if !current.is_empty() && !names.contains(&current) {
-            names.push(current);
-        }
-        let last = names.len().saturating_sub(1) / 3;
-        let page = page.min(last);
-        self.label(r(27, 156, 420, 50), l.monitor(), 27, true, TEXT);
-        self.icon_button(
-            r(515, 158, 51, 45),
-            Icon::Back,
-            (page > 0).then(|| Command::Open(Screen::Voice { page: page - 1 })),
-        );
-        self.center(
-            r(567, 156, 75, 49),
-            &format!("{}/{}", page + 1, last + 1),
-            23,
-            false,
-            MUTE,
-        );
-        self.icon_button(
-            r(645, 158, 51, 45),
-            Icon::Next,
-            (page < last).then_some(Command::Open(Screen::Voice { page: page + 1 })),
-        );
-        for (i, name) in std::iter::once("")
-            .chain(names.into_iter().skip(page * 3).take(3))
-            .enumerate()
-        {
-            let y = 211 + i as i32 * 45;
-            let selected = current == name;
-            self.button(
-                r(24, y, 672, 41),
-                if selected { ACTIVE_TINT } else { PLATTER },
-                Some(if selected { GREEN } else { GLASS_RIM }),
-                Command::Monitor(name.into()),
-            );
-            if selected {
-                self.icon(40, y + 10, 21, Icon::Check, GREEN);
-            }
-            self.label(
-                r(73, y, 607, 41),
-                if name.is_empty() {
-                    l.monitor_off()
-                } else {
-                    name
-                },
-                25,
-                selected,
-                TEXT,
-            );
-        }
-    }
-    fn stepper(
-        &mut self,
-        x: i32,
-        label: &str,
-        val: String,
-        minus: Command,
-        plus: Command,
-        min: bool,
-        max: bool,
-    ) {
-        self.surface(r(x, 99, 328, 130), 16, PLATTER, Some(GLASS_RIM), None);
-        self.label(r(x + 16, 108, 295, 39), label, 24, false, MUTE);
-        self.icon_button(r(x + 13, 156, 65, 57), Icon::Minus, (!min).then_some(minus));
-        self.center(r(x + 81, 152, 166, 64), &val, 37, true, TEXT);
-        self.icon_button(r(x + 250, 156, 65, 57), Icon::Plus, (!max).then_some(plus));
-    }
-    fn switch_line(&mut self, y: i32, label: &str, on: bool, cmd: Command) {
-        self.surface(r(24, y, 672, 60), 16, PLATTER, Some(GLASS_RIM), Some(cmd));
-        self.label(r(44, y + 2, 545, 56), label, 28, true, TEXT);
-        self.toggle(621, y + 15, on, BLUE);
-    }
-    fn captions(&mut self, v: &View, l: Lang) {
-        let c = &v.cfg;
-        let font = c.n("/overlay/font_size", 27.);
-        let width = c.n("/overlay/width_m", 0.6);
-        self.stepper(
-            24,
-            l.t("오버레이 글자", "Overlay text", "字幕の文字", "字幕字号"),
-            format!("{font:.0} px"),
-            Command::Font(-1),
-            Command::Font(1),
-            font <= 18.,
-            font >= 72.,
-        );
-        self.stepper(
-            368,
-            l.t("자막판 너비", "Panel width", "字幕枠の幅", "字幕板宽度"),
-            format!("{width:.2} m"),
-            Command::Scale(-1),
-            Command::Scale(1),
-            width <= 0.45,
-            width >= 1.6,
-        );
-        self.switch_line(
-            243,
-            l.t("원문 표시", "Show original text", "原文を表示", "显示原文"),
-            c.b("/overlay/show_source"),
-            Command::Original,
-        );
-        if c.engine(false) == "soniox" || c.engine(true) == "soniox" {
-            self.switch_line(
-                314,
-                l.t(
-                    "잠깐 멈춰도 화자 번호 유지",
-                    "Keep speaker IDs during pauses",
-                    "短い無音でも話者番号を維持",
-                    "短暂停顿时保留说话人编号",
-                ),
-                c.b("/soniox/keep_speaker_context"),
-                Command::SpeakerContext,
-            );
-        }
-    }
-    fn placement(&mut self, m: &Menu, v: &View, l: Lang) {
-        for (i, (panel, id, label, subtitle, enabled)) in [
-            (
-                Panel::Wrist,
-                Icon::Wrist,
-                l.t("손목 메뉴", "Wrist menu", "手首メニュー", "腕部菜单"),
-                l.t(
-                    "그립으로 이동",
-                    "Grip to move",
-                    "グリップで移動",
-                    "握把移动",
-                ),
-                v.cfg.b("/wrist_ui/enabled"),
-            ),
-            (
-                Panel::Captions,
-                Icon::Captions,
-                l.t("자막판", "Caption panel", "字幕パネル", "字幕板"),
-                l.t(
-                    "그립으로 이동 / 모서리로 크기 조정",
-                    "Grip to move / drag a corner to resize",
-                    "グリップで移動／角でサイズ変更",
-                    "握把移动 / 拖动下角缩放",
-                ),
-                v.cfg.b("/overlay/enabled"),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let y = 99 + i as i32 * 145;
-            let editing = m.edit == Some(panel);
-            self.surface(
-                r(24, y, 505, 131),
-                16,
-                if editing { ACTIVE_TINT } else { PLATTER },
-                Some(if editing { BLUE } else { GLASS_RIM }),
-                enabled.then_some(Command::Edit(panel)),
-            );
-            self.icon(44, y + 19, 29, id, if enabled { SKY } else { MUTE });
-            self.label(r(85, y + 9, 333, 49), label, 32, true, TEXT);
-            self.toggle(454, y + 19, editing, BLUE);
-            self.label(r(44, y + 69, 462, 46), subtitle, 24, false, MUTE);
-            self.surface(
-                r(541, y, 155, 131),
-                16,
-                WELL,
-                Some(GLASS_RIM),
-                enabled.then_some(Command::Reset(panel)),
-            );
-            self.icon(605, y + 23, 29, Icon::Reset, MUTE);
-            self.center(
-                r(545, y + 67, 147, 39),
-                l.t("초기화", "Reset", "リセット", "重置"),
-                25,
-                true,
-                TEXT,
-            );
-        }
-    }
-    fn languages(&mut self, v: &View, l: Lang, inbound: bool, page: usize) {
-        let list = available(v, inbound);
-        let current = v.cfg.s(if inbound {
-            "/inbound/target_language"
-        } else {
-            "/outbound/target_language"
-        });
-        let last = list.len().saturating_sub(1) / 9;
-        let page = page.min(last);
-        self.label(
-            r(25, 93, 431, 51),
-            l.t("번역할 언어", "Translate into", "翻訳先", "目标语言"),
-            29,
-            true,
-            TEXT,
-        );
-        self.icon_button(
-            r(469, 93, 59, 49),
-            Icon::Back,
-            page.checked_sub(1)
-                .map(|p| Command::Open(Screen::Languages { inbound, page: p })),
-        );
-        self.center(
-            r(531, 94, 100, 46),
-            &format!("{} / {}", page + 1, last + 1),
-            24,
-            true,
-            MUTE,
-        );
-        self.icon_button(
-            r(637, 93, 59, 49),
-            Icon::Next,
-            (page < last).then_some(Command::Open(Screen::Languages {
-                inbound,
-                page: page + 1,
-            })),
-        );
-        for (i, code) in list.iter().skip(page * 9).take(9).enumerate() {
-            let x = 24 + (i % 3) as i32 * 228;
-            let y = 156 + (i / 3) as i32 * 77;
-            let sel = *code == current;
-            self.button(
-                r(x, y, 216, 65),
-                if sel { ACTIVE_TINT } else { PLATTER },
-                Some(if sel { BLUE } else { GLASS_RIM }),
-                Command::Target(inbound, (*code).into()),
-            );
-            self.center(
-                r(x + 9, y + 2, 198, 61),
-                lang_name(code),
-                29,
-                true,
-                if sel { SKY } else { TEXT },
-            );
-        }
-    }
-    fn interface(&mut self, l: Lang) {
-        for (i, (code, lang)) in [
-            ("ko", Lang::Ko),
-            ("en", Lang::En),
-            ("ja", Lang::Ja),
-            ("zh", Lang::Zh),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = 24 + (i % 2) as i32 * 344;
-            let y = 100 + (i / 2) as i32 * 144;
-            let sel = lang == l;
-            self.surface(
-                r(x, y, 328, 129),
-                18,
-                if sel { ACTIVE_TINT } else { PLATTER },
-                Some(if sel { BLUE } else { GLASS_RIM }),
-                Some(Command::Interface(code)),
-            );
-            self.center(
-                r(x + 18, y + 19, 292, 91),
-                lang_name(code),
-                38,
-                true,
-                if sel { SKY } else { TEXT },
-            );
-        }
-    }
-    fn microphones(&mut self, m: &Menu, v: &View, l: Lang) {
-        let status = match m.mic {
-            MicStatus::Ready => l.t(
-                "말해서 내 마이크 찾기",
-                "Find my mic by speaking",
-                "話してマイクを探す",
-                "说话查找麦克风",
-            ),
-            MicStatus::Listening => l.t(
-                "말해 보세요 / 찾기 취소",
-                "Speak now / cancel search",
-                "話してください／検索中止",
-                "请说话 / 取消搜索",
-            ),
-            MicStatus::Loading => l.t(
-                "장치 목록 읽는 중",
-                "Reading devices",
-                "一覧を取得中",
-                "正在获取设备",
-            ),
-            MicStatus::NoSpeech => l.t(
-                "음성 없음 / 다시 찾기",
-                "No speech / try again",
-                "音声なし／再検索",
-                "未检测到声音 / 重试",
-            ),
-            MicStatus::Unavailable => l.t(
-                "마이크 열기 실패 / 다시 찾기",
-                "Mic unavailable / retry",
-                "マイクを開けません／再検索",
-                "麦克风不可用 / 重试",
-            ),
-        };
-        self.surface(
-            r(24, 94, 430, 55),
-            14,
-            ACTIVE_TINT,
-            Some(BLUE),
-            (m.mic != MicStatus::Loading).then_some(Command::Listen),
-        );
-        self.icon(40, 108, 26, Icon::Mic, SKY);
-        let found = m
-            .detected
-            .as_ref()
-            .filter(|_| m.mic == MicStatus::Ready)
-            .map(|name| format!("{}  {name}", l.t("찾음", "Found", "検出", "已找到")));
-        self.label(
-            r(77, 95, 365, 53),
-            found.as_deref().unwrap_or(status),
-            26,
-            true,
-            TEXT,
-        );
-        self.icon_button(r(465, 94, 55, 55), Icon::Refresh, Some(Command::List));
-        let last = m.names.len().saturating_sub(1) / 4;
-        self.icon_button(
-            r(532, 94, 51, 55),
-            Icon::Back,
-            (m.mic_page > 0).then_some(Command::More(-1)),
-        );
-        self.center(
-            r(584, 96, 61, 51),
-            &format!("{}/{}", m.mic_page + 1, last + 1),
-            20,
-            false,
-            MUTE,
-        );
-        self.icon_button(
-            r(646, 94, 50, 55),
-            Icon::Next,
-            (m.mic_page < last).then_some(Command::More(1)),
-        );
-        let default = l.auto_mic();
-        for (i, (id, name)) in std::iter::once(("", default))
-            .chain(
-                m.names
-                    .iter()
-                    .skip(m.mic_page * 4)
-                    .take(4)
-                    .map(|n| (n.as_str(), n.as_str())),
+                VR_ROSE_BG,
+                VR_ROSE_FG,
+                Icon::Stop,
+                l.t("중지", "Stop", "停止", "停止"),
             )
-            .enumerate()
-        {
-            let y = 158 + i as i32 * 46;
-            let selected = v.cfg.s("/outbound/mic_device") == id;
-            self.button(
-                r(24, y, 672, 42),
-                if selected { ACTIVE_TINT } else { PLATTER },
-                Some(if selected { GREEN } else { GLASS_RIM }),
-                Command::Pick(id.into()),
-            );
-            if selected {
-                self.icon(40, y + 10, 22, Icon::Check, GREEN);
-            }
-            self.label(r(74, y + 1, 604, 40), name, 26, selected, TEXT);
-        }
-    }
-    fn engines(&mut self, v: &View, l: Lang, inbound: bool) {
-        let current = v.cfg.engine(inbound);
-        let mut options: Vec<(&str, &str)> = Vec::new();
-        if inbound {
-            options.push((
-                "",
-                l.t(
-                    "내 말 번역과 동일",
-                    "Same as voice",
-                    "送信側と同じ",
-                    "与语音翻译相同",
-                ),
-            ));
-        }
-        for (engine, label) in [
-            ("gemini", "Gemini"),
-            ("qwen", "Qwen"),
-            ("openai", "OpenAI"),
-            ("soniox", "Soniox"),
-        ] {
-            options.push((engine, label));
-        }
-        for (i, (engine, label)) in options.into_iter().enumerate() {
-            let x = 24 + (i % 2) as i32 * 344;
-            let y = 92 + (i / 2) as i32 * 84;
-            let selected = if inbound && engine.is_empty() {
-                v.cfg.s("/inbound/provider").is_empty()
-            } else {
-                current == engine && (!inbound || !v.cfg.s("/inbound/provider").is_empty())
-            };
-            self.surface(
-                r(x, y, 328, 72),
-                16,
-                if selected { ACTIVE_TINT } else { PLATTER },
-                Some(if selected { BLUE } else { GLASS_RIM }),
-                Some(Command::Engine(inbound, engine)),
-            );
-            self.icon(
-                x + 16,
-                y + 22,
-                28,
-                Icon::Engine,
-                if selected { SKY } else { MUTE },
-            );
-            self.label(
-                r(x + 56, y + 8, 252, 56),
-                label,
-                28,
+        } else {
+            (
+                VR_CTA_BG,
+                VR_CTA_FG,
+                Icon::Play,
+                l.t("시작", "Start", "開始", "开始"),
+            )
+        };
+        ui.surface(
+            r(304, 15, 162, 36),
+            18,
+            cta_bg,
+            None,
+            Some(Command::Session),
+        );
+        ui.icon(322, 25, 16, cta_icon, cta_fg);
+        ui.center(r(344, 16, 108, 34), cta_label, 18, true, cta_fg);
+
+        // ── a. 내 말 번역 Card (y = 64..202) ─────────────────────────────────
+        ui.card(r(14, 64, 452, 138), 16, VR_CARD, None);
+        ui.surface(
+            r(20, 70, 440, 36),
+            10,
+            VR_CARD,
+            None,
+            Some(Command::Lane(0)),
+        );
+        ui.label(
+            r(28, 72, 352, 32),
+            l.t("내 말 번역", "My voice", "自分の声を翻訳", "我的语音"),
+            18,
+            true,
+            VR_TEXT,
+        );
+        ui.toggle_sm(414, 78, out_on, true);
+
+        // i. 목소리 | 텍스트 segmented toggle (disabled when !VRChat or 내 말 번역 OFF).
+        let mode_enabled = vrchat && out_on;
+        ui.fill(r(24, 112, 432, 36), 10, VR_WELL);
+        for (x, is_text, icon, label) in [
+            (
+                27,
+                false,
+                Icon::Voice,
+                l.t("목소리", "Voice", "音声", "语音"),
+            ),
+            (
+                242,
                 true,
-                if selected { TEXT } else { MUTE },
-            );
-        }
-        self.surface(
-            r(24, 348, 672, 38),
-            14,
-            WELL,
-            Some(GLASS_RIM),
-            Some(Command::Open(Screen::Settings)),
-        );
-        self.center(
-            r(30, 348, 660, 38),
-            l.t("← 설정", "← Settings", "← 設定", "← 设置"),
-            23,
-            true,
-            MUTE,
-        );
-    }
-    fn history(&mut self, m: &Menu, v: &View, l: Lang) {
-        let lines = v.history.recent(200);
-        let per_page = 4;
-        let pages = lines.len().saturating_sub(1) / per_page + 1;
-        let page = m.history_page.min(pages.saturating_sub(1));
-        self.icon_button(
-            r(24, 92, 55, 42),
-            Icon::Back,
-            page.checked_sub(1).map(|_| Command::HistoryPage(-1)),
-        );
-        self.center(
-            r(88, 92, 552, 42),
-            l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"),
-            28,
-            true,
-            TEXT,
-        );
-        self.icon_button(
-            r(648, 92, 48, 42),
-            Icon::Next,
-            (page + 1 < pages).then_some(Command::HistoryPage(1)),
-        );
-        let start = page * per_page;
-        for (i, line) in lines.iter().rev().skip(start).take(per_page).enumerate() {
-            let y = 146 + i as i32 * 58;
-            let outbound = line.direction == "outbound";
-            self.surface(
-                r(24, y, 672, 52),
-                14,
-                if outbound { ACTIVE_TINT } else { PLATTER },
-                Some(if outbound { BLUE } else { GLASS_RIM }),
+                Icon::Text,
+                l.t("텍스트", "Text", "テキスト", "文本"),
+            ),
+        ] {
+            let selected = is_text == text_mode;
+            let fill = if selected {
+                if mode_enabled { VR_ACTIVE } else { VR_CARD }
+            } else {
+                VR_WELL
+            };
+            let fg = if !mode_enabled {
+                VR_DISABLED
+            } else if selected {
+                VR_TEXT
+            } else {
+                VR_MUTED
+            };
+            ui.surface(
+                r(x, 115, 211, 30),
+                8,
+                fill,
                 None,
+                mode_enabled.then_some(Command::TextOnly(is_text)),
             );
-            self.label(
-                r(36, y + 2, 96, 26),
-                &line.clock,
-                18,
-                false,
-                if outbound { SKY } else { GREEN },
-            );
-            self.label(
-                r(36, y + 25, 96, 24),
-                if outbound {
-                    l.t("내 말", "Me", "自分", "我的语音")
-                } else {
-                    l.t("상대", "Them", "相手", "对方")
-                },
-                17,
-                false,
-                MUTE,
-            );
-            let speaker = if line.speaker.is_empty() {
-                String::new()
+            ui.icon(x + 13, 122, 16, icon, fg);
+            ui.center(r(x + 33, 116, 168, 28), label, 16, selected, fg);
+        }
+
+        // ii. 챗박스 전송 & 전송 전 검수 (single-line, zero "텍스트 모드 활성", disabled-gated).
+        let osc_locked = vrchat && out_on && text_mode;
+        let osc_on = osc_locked || c.b("/outbound/chatbox");
+        let osc_enabled = vrchat && out_on && !osc_locked;
+        ui.surface(
+            r(24, 156, 211, 36),
+            10,
+            VR_WELL,
+            None,
+            osc_enabled.then_some(Command::ToggleChatbox),
+        );
+        ui.label(
+            r(34, 158, 152, 32),
+            l.t("챗박스 전송", "Chatbox", "チャット送信", "聊天框发送"),
+            15,
+            true,
+            if osc_enabled {
+                VR_TEXT_SUB
             } else {
-                format!(
-                    "{} {} · ",
-                    l.t("화자", "Speaker", "話者", "说话人"),
-                    line.speaker
-                )
-            };
-            let text = if !line.original.trim().is_empty()
-                && line.original.trim() != line.translated.trim()
-            {
-                format!("{speaker}{}\n{}", line.original, line.translated)
+                VR_DISABLED
+            },
+        );
+        ui.toggle_sm(191, 164, osc_on, osc_enabled);
+
+        let review_enabled = vrchat && out_on && osc_on;
+        let review_on = c.b("/review/enabled");
+        ui.surface(
+            r(245, 156, 211, 36),
+            10,
+            VR_WELL,
+            None,
+            review_enabled.then_some(Command::ToggleReview),
+        );
+        ui.label(
+            r(255, 158, 152, 32),
+            l.t("전송 전 검수", "Review", "送信前確認", "发送前审核"),
+            15,
+            true,
+            if review_enabled {
+                VR_TEXT_SUB
             } else {
-                format!("{speaker}{}", line.translated)
-            };
-            self.label(r(138, y + 1, 546, 50), &text, 18, outbound, TEXT);
-        }
-        if lines.is_empty() {
-            self.center(
-                r(24, 180, 672, 80),
-                l.t(
-                    "저장된 번역이 없습니다",
-                    "No saved translations",
-                    "保存された翻訳はありません",
-                    "暂无保存的翻译",
-                ),
-                25,
-                false,
-                MUTE,
+                VR_DISABLED
+            },
+        );
+        ui.toggle_sm(412, 164, review_on, review_enabled);
+
+        // ── b. 상대방 자막 Card (y = 212..298) ───────────────────────────────
+        ui.card(r(14, 212, 452, 86), 16, VR_CARD, None);
+        ui.surface(
+            r(20, 217, 440, 36),
+            10,
+            VR_CARD,
+            None,
+            Some(Command::Lane(1)),
+        );
+        ui.label(
+            r(28, 219, 352, 32),
+            l.t("상대방 자막", "Captions", "相手の字幕", "对方字幕"),
+            18,
+            true,
+            VR_TEXT,
+        );
+        ui.toggle_sm(414, 225, in_on, true);
+
+        // i. 챗박스 번역 switch (disabled if !VRChat or 상대방 자막 OFF).
+        let cb_enabled = vrchat && in_on;
+        let cb_on = c.b("/chatbox_reader/enabled");
+        ui.surface(
+            r(24, 256, 432, 34),
+            10,
+            VR_WELL,
+            None,
+            cb_enabled.then_some(Command::ToggleChatboxReader),
+        );
+        ui.label(
+            r(34, 258, 364, 30),
+            l.t(
+                "챗박스 번역",
+                "Chatbox translate",
+                "チャットボックス翻訳",
+                "聊天框翻译",
+            ),
+            16,
+            true,
+            if cb_enabled { VR_TEXT_SUB } else { VR_DISABLED },
+        );
+        ui.toggle_sm(412, 263, cb_on, cb_enabled);
+
+        // ── c. Bottom Bar — 3 Buttons (y = 308..346) ─────────────────────────
+        // 1) 번역기록 -> opens VR Console Popup on History
+        ui.surface(
+            r(14, 308, 136, 38),
+            12,
+            VR_SECONDARY,
+            None,
+            Some(Command::OpenConsoleAt(Screen::History)),
+        );
+        ui.icon(26, 319, 16, Icon::History, VR_TEXT_SUB);
+        ui.center(
+            r(46, 310, 96, 34),
+            l.t("번역기록", "History", "履歴", "记录"),
+            16,
+            true,
+            VR_TEXT,
+        );
+
+        // 2) 콘솔 열기 / 콘솔 닫기 -> toggles menu.console_open
+        let (console_bg, console_icon_fg, console_fg, console_label) = if m.console_open {
+            (
+                VR_ACTIVE,
+                VR_ACCENT_TEXT,
+                VR_TEXT,
+                l.t("콘솔 닫기", "Close", "閉じる", "关闭控制台"),
+            )
+        } else {
+            (
+                VR_CTA_BG,
+                VR_CTA_FG,
+                VR_CTA_FG,
+                l.t("콘솔 열기", "Console", "コンソール", "打开控制台"),
+            )
+        };
+        ui.surface(
+            r(160, 308, 160, 38),
+            12,
+            console_bg,
+            None,
+            Some(Command::ToggleConsole),
+        );
+        ui.icon(174, 319, 16, Icon::Console, console_icon_fg);
+        ui.center(r(194, 310, 118, 34), console_label, 16, true, console_fg);
+
+        // 3) 검수 -> opens pending review or ReviewSettings in VR Console Popup
+        let pending_review = v.review.as_ref().and_then(|r| r.snapshot()).is_some();
+        ui.surface(
+            r(330, 308, 136, 38),
+            12,
+            if pending_review {
+                VR_ACCENT_TINT
+            } else {
+                VR_SECONDARY
+            },
+            None,
+            Some(Command::OpenReview),
+        );
+        if pending_review {
+            ui.fill(r(342, 323, 8, 8), 4, VR_ACCENT);
+            ui.icon(354, 319, 16, Icon::Review, VR_ACCENT_TEXT);
+            ui.center(
+                r(374, 310, 84, 34),
+                l.t("검수 · 1", "Review 1", "確認 1", "审核 1"),
+                15,
+                true,
+                VR_TEXT,
+            );
+        } else {
+            ui.icon(346, 319, 16, Icon::Review, VR_TEXT_SUB);
+            ui.center(
+                r(366, 310, 90, 34),
+                l.t("검수", "Review", "確認", "审核"),
+                16,
+                true,
+                VR_TEXT,
             );
         }
-    }
-    pub(super) fn body(&mut self, screen: Screen, m: &Menu, v: &View, l: Lang) {
-        match screen {
-            Screen::Live => self.live(v, l),
-            Screen::Settings => self.settings(v, l),
-            Screen::Placement => self.placement(m, v, l),
-            Screen::Captions => self.captions(v, l),
-            Screen::Microphones => self.microphones(m, v, l),
-            Screen::Voice { page } => self.voice(v, l, page),
-            Screen::Languages { inbound, page } => self.languages(v, l, inbound, page),
-            Screen::Interface => self.interface(l),
-            Screen::History => self.history(m, v, l),
-            Screen::Engines { inbound } => self.engines(v, l, inbound),
-        }
-    }
-    pub fn build(m: &Menu, v: &View, l: Lang) -> Self {
-        let mut layout = Self::default();
-        layout.header(m, v, l);
-        layout.body(m.screen, m, v, l);
-        layout.footer(m.screen, l);
-        layout
+
+        ui
     }
 }
+
 pub(super) fn available(view: &View, inbound: bool) -> Vec<&str> {
     let c = &view.cfg;
     let engine = c.engine(inbound);
@@ -976,6 +353,7 @@ mod tests {
     use super::*;
     use crate::{config::Config, osc::Action};
     use std::sync::Arc;
+
     fn view() -> View {
         View {
             cable: crate::setup::Cable::Ready,
@@ -989,139 +367,168 @@ mod tests {
             review: None,
         }
     }
+
     #[test]
-    fn watch_targets_match_their_drawn_bounds_on_every_page() {
-        let mut menu = Menu::default();
-        menu.names = (1..=7).map(|i| format!("Mic {i}")).collect();
+    fn compact_wrist_targets_match_bounds_across_languages_and_states() {
         for lang in [Lang::Ko, Lang::En, Lang::Ja, Lang::Zh] {
-            for screen in [
-                Screen::Live,
-                Screen::Settings,
-                Screen::Placement,
-                Screen::Captions,
-                Screen::Microphones,
-                Screen::Interface,
-                Screen::Voice { page: 0 },
-                Screen::Languages {
-                    inbound: true,
-                    page: 0,
-                },
-                Screen::History,
-                Screen::Engines { inbound: false },
-                Screen::Engines { inbound: true },
+            for (console_open, text_only, app_mode) in [
+                (false, false, "vrchat"),
+                (true, false, "vrchat"),
+                (false, true, "vrchat"),
+                (false, false, "discord"),
             ] {
-                menu.screen = screen;
-                let layout = Layout::build(&menu, &view(), lang);
+                let mut v = view();
+                v.cfg.data["app"]["mode"] = app_mode.into();
+                v.cfg.data["outbound"]["text_only"] = text_only.into();
+                v.cfg.data["outbound"]["chatbox"] = true.into();
+                let mut menu = Menu::default();
+                menu.console_open = console_open;
+                let layout = Layout::build(&menu, &v, lang);
                 for part in &layout.parts {
                     if let Part::Surface {
                         rect: b,
+                        stroke,
                         command: Some(cmd),
                         ..
                     } = part
                     {
+                        assert!(stroke.is_none(), "zero-outline rule violated on {cmd:?}");
                         let hit =
                             |x: f32, y: f32| layout.hit(x / WIDTH as f32, 1. - y / HEIGHT as f32);
                         assert_eq!(
                             hit((b.x + b.w / 2) as f32, (b.y + b.h / 2) as f32),
-                            Some(cmd)
+                            Some(cmd),
+                            "center hit mismatch for {cmd:?}"
                         );
                         assert_ne!(hit(b.x as f32 + 0.1, b.y as f32 + 0.1), Some(cmd));
-                        assert!(b.x >= 0 && b.y >= 0 && b.x + b.w <= WIDTH && b.y + b.h <= HEIGHT);
+                        assert!(
+                            b.x >= 0 && b.y >= 0 && b.x + b.w <= WIDTH && b.y + b.h <= HEIGHT,
+                            "out of bounds {b:?} for {cmd:?}"
+                        );
+                    }
+                    if let Part::Label(_, text, ..) = part {
+                        assert!(
+                            !text.contains("텍스트 모드 활성"),
+                            "banned badge text found: {text}"
+                        );
                     }
                 }
                 assert!(layout.hit(0.5, 0.5 / HEIGHT as f32).is_none());
             }
         }
     }
+
     #[test]
-    fn both_panels_route_volume_and_paged_monitor_choices() {
+    fn compact_wrist_gating_and_bottom_bar_actions() {
+        let mut v = view();
+        v.cfg.data["outbound"]["chatbox"] = true.into();
+        let mut menu = Menu::default();
+        let layout = Layout::build(&menu, &v, Lang::Ko);
+        let at = |lay: &Layout, x: f32, y: f32| {
+            lay.hit(x / WIDTH as f32, 1. - y / HEIGHT as f32).cloned()
+        };
+
+        // Start/stop CTA sends ToggleSession.
+        assert_eq!(at(&layout, 385., 33.), Some(Command::Session));
+        assert!(matches!(
+            menu.press(Command::Session, &v, false),
+            Some(Action::ToggleSession)
+        ));
+
+        // Master switches & mode segmented toggle.
+        assert_eq!(at(&layout, 200., 88.), Some(Command::Lane(0)));
+        assert_eq!(at(&layout, 130., 130.), Some(Command::TextOnly(false)));
+        assert_eq!(at(&layout, 350., 130.), Some(Command::TextOnly(true)));
+        assert_eq!(at(&layout, 130., 174.), Some(Command::ToggleChatbox));
+        assert_eq!(at(&layout, 350., 174.), Some(Command::ToggleReview));
+        assert_eq!(at(&layout, 200., 235.), Some(Command::Lane(1)));
+        assert_eq!(at(&layout, 200., 273.), Some(Command::ToggleChatboxReader));
+
+        // Bottom bar 3 buttons: 번역기록 | 콘솔 열기 | 검수.
+        assert_eq!(
+            at(&layout, 82., 327.),
+            Some(Command::OpenConsoleAt(Screen::History))
+        );
+        assert_eq!(at(&layout, 240., 327.), Some(Command::ToggleConsole));
+        assert_eq!(at(&layout, 398., 327.), Some(Command::OpenReview));
+
+        // Clicking 콘솔 열기 toggles menu.console_open.
+        menu.press(Command::ToggleConsole, &v, false);
+        assert!(menu.console_open);
+        menu.press(Command::ToggleConsole, &v, false);
+        assert!(!menu.console_open);
+
+        // Clicking 번역기록 opens popup on History.
+        menu.press(Command::OpenConsoleAt(Screen::History), &v, false);
+        assert!(menu.console_open);
+        assert_eq!(menu.screen, Screen::History);
+
+        // Clicking 검수 opens ReviewSettings.
+        menu.console_open = false;
+        menu.press(Command::OpenReview, &v, false);
+        assert!(menu.console_open);
+        assert_eq!(menu.screen, Screen::ReviewSettings);
+
+        // Text mode locks OSC switch disabled while keeping Review enabled.
+        v.cfg.data["outbound"]["text_only"] = true.into();
+        let text_layout = Layout::build(&menu, &v, Lang::Ko);
+        assert!(at(&text_layout, 130., 174.).is_none());
+        assert_eq!(at(&text_layout, 350., 174.), Some(Command::ToggleReview));
+
+        // Non-VRChat disables mode, OSC, Review, and Chatbox translate.
+        v.cfg.data["app"]["mode"] = "discord".into();
+        let discord_layout = Layout::build(&menu, &v, Lang::Ko);
+        assert!(at(&discord_layout, 130., 130.).is_none());
+        assert!(at(&discord_layout, 130., 174.).is_none());
+        assert!(at(&discord_layout, 350., 174.).is_none());
+        assert!(at(&discord_layout, 200., 273.).is_none());
+    }
+
+    #[test]
+    fn unified_console_routes_volume_and_paged_monitor_choices() {
         let mut v = view();
         v.outputs = (1..=6).map(|i| format!("Headset {i}")).collect();
-        for dashboard in [false, true] {
+        for popup in [false, true] {
             let mut menu = Menu::default();
-            menu.press(Command::Open(Screen::Voice { page: 0 }), &v, dashboard);
-            let target = |m: &Menu, x: f32, y: f32| {
-                if dashboard {
-                    super::super::dashboard::layout(m, &v, Lang::Ko)
-                        .target_pixel(x + 232., y + 29.)
-                        .map(|(_, cmd)| cmd.clone())
-                } else {
-                    Layout::build(m, &v, Lang::Ko)
-                        .target_pixel(x, y)
-                        .map(|(_, cmd)| cmd.clone())
-                }
+            menu.press(Command::Open(Screen::Voice { page: 0 }), &v, !popup);
+            let lay = super::super::dashboard::layout(&menu, &v, Lang::Ko, popup);
+            let find_center = |pred: &dyn Fn(&Command) -> bool| -> Option<Command> {
+                lay.parts.iter().find_map(|p| match p {
+                    Part::Surface {
+                        command: Some(cmd), ..
+                    } if pred(cmd) => Some(cmd.clone()),
+                    _ => None,
+                })
             };
-            for (x, step) in [(430., -10), (660., 10)] {
-                let cmd = target(&menu, x, 120.).unwrap();
-                assert!(
-                    matches!(menu.press(cmd, &v, dashboard), Some(Action::VoiceVolume(n)) if n == step)
-                );
-            }
-            let cmd = target(&menu, 665., 180.).unwrap();
-            menu.press(cmd, &v, dashboard);
-            let cmd = target(&menu, 150., 276.).unwrap();
-            assert!(
-                matches!(menu.press(cmd, &v, dashboard), Some(Action::VoiceMonitor(n)) if n == "Headset 4")
-            );
-            let cmd = target(&menu, 150., 232.).unwrap();
-            assert!(
-                matches!(menu.press(cmd, &v, dashboard), Some(Action::VoiceMonitor(n)) if n.is_empty())
-            );
+            let minus = find_center(&|c| *c == Command::Volume(-10)).unwrap();
+            assert!(matches!(
+                menu.press(minus, &v, !popup),
+                Some(Action::VoiceVolume(-10))
+            ));
+            let plus = find_center(&|c| *c == Command::Volume(10)).unwrap();
+            assert!(matches!(
+                menu.press(plus, &v, !popup),
+                Some(Action::VoiceVolume(10))
+            ));
+            let next = find_center(&|c| *c == Command::Open(Screen::Voice { page: 1 })).unwrap();
+            menu.press(next, &v, !popup);
+            assert_eq!(menu.screen, Screen::Voice { page: 1 });
+            let lay2 = super::super::dashboard::layout(&menu, &v, Lang::Ko, popup);
+            let pick = lay2
+                .parts
+                .iter()
+                .find_map(|p| match p {
+                    Part::Surface {
+                        command: Some(Command::Monitor(n)),
+                        ..
+                    } if n == "Headset 4" => Some(Command::Monitor(n.clone())),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(matches!(
+                menu.press(pick, &v, !popup),
+                Some(Action::VoiceMonitor(n)) if n == "Headset 4"
+            ));
         }
-    }
-    #[test]
-    fn console_mode_target_picker_and_settings_dispatch() {
-        let mut menu = Menu::default();
-        let mut v = view();
-        v.cfg.data["provider"] = "openai".into();
-        let layout = Layout::build(&menu, &v, Lang::Ko);
-        let at = |x: f32, y: f32| {
-            layout
-                .hit(x / WIDTH as f32, 1. - y / HEIGHT as f32)
-                .cloned()
-        };
-        assert!(at(360., 206.).is_none());
-        assert_eq!(at(120., 206.), Some(Command::Lane(0)));
-        assert_eq!(at(480., 206.), Some(Command::Lane(1)));
-        assert!(matches!(
-            menu.press(at(568., 125.).unwrap(), &v, false),
-            Some(Action::TextOnly(true))
-        ));
-        assert!(matches!(
-            menu.press(at(604., 47.).unwrap(), &v, false),
-            Some(Action::StartSession)
-        ));
-        menu.press(at(550., 292.).unwrap(), &v, false);
-        assert!(matches!(
-            menu.screen,
-            Screen::Languages { inbound: true, .. }
-        ));
-        let list = available(&v, true);
-        assert!(
-            list.iter()
-                .all(|code| crate::provider::supports_target("openai", code))
-        );
-        let picker = Layout::build(&menu, &v, Lang::Ko);
-        let cmd = picker
-            .hit(100. / WIDTH as f32, 1. - 185. / HEIGHT as f32)
-            .unwrap()
-            .clone();
-        assert!(
-            matches!(menu.press(cmd,&v,false),Some(Action::SubtitleLanguage(code)) if code==list[0])
-        );
-        assert_eq!(menu.screen, Screen::Live);
-        menu.press(Command::Open(Screen::Placement), &v, false);
-        menu.press(Command::Edit(Panel::Captions), &v, false);
-        assert_eq!(menu.edit, Some(Panel::Captions));
-        menu.press(Command::Open(Screen::Settings), &v, false);
-        assert!(menu.edit.is_none());
-        assert!(matches!(
-            menu.press(Command::Interface("ja"), &v, false),
-            Some(Action::Interface("ja"))
-        ));
-        assert!(matches!(
-            menu.press(Command::SpeakerContext, &v, false),
-            Some(Action::SpeakerContext)
-        ));
     }
 }

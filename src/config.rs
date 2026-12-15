@@ -316,6 +316,34 @@ impl Config {
             "auto"
         }
     }
+    pub fn wrist_auto_hide(&self) -> bool {
+        self.data
+            .pointer("/wrist_ui/auto_hide")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+    pub fn wrist_show_angle_deg(&self) -> f32 {
+        self.n("/wrist_ui/show_angle_deg", 40.0).clamp(10.0, 80.0) as f32
+    }
+    pub fn wrist_hide_angle_deg(&self) -> f32 {
+        let show = self.wrist_show_angle_deg();
+        (self.n("/wrist_ui/hide_angle_deg", 55.0) as f32)
+            .clamp(15.0, 89.0)
+            .max((show + 2.0).min(89.0))
+    }
+    pub fn wrist_gaze_angle_deg(&self) -> f32 {
+        self.n("/wrist_ui/gaze_angle_deg", 28.0).clamp(10.0, 75.0) as f32
+    }
+    pub fn wrist_fade_in_ms(&self) -> u64 {
+        self.n("/wrist_ui/fade_in_ms", 200.0)
+            .clamp(0.0, 2000.0)
+            .round() as u64
+    }
+    pub fn wrist_fade_out_ms(&self) -> u64 {
+        self.n("/wrist_ui/fade_out_ms", 160.0)
+            .clamp(0.0, 2000.0)
+            .round() as u64
+    }
     pub fn speaker_ids(&self, engine: &str) -> bool {
         match engine {
             "soniox" => true,
@@ -459,5 +487,55 @@ mod tests {
         assert_eq!(cfg.chatbox_reader_process(), "CustomGame.exe");
         cfg.data["chatbox_reader"]["process"] = "VRChatOverride.exe".into();
         assert_eq!(cfg.chatbox_reader_process(), "VRChatOverride.exe");
+    }
+
+    #[test]
+    fn v5_schema_defaults_clamping_and_legacy_backcompat() {
+        let mut cfg = Config::default();
+        assert!(!cfg.b("/ui/sidebar_collapsed"));
+        assert_eq!(cfg.review_backend(), "auto");
+        assert!(cfg.wrist_auto_hide());
+        assert!((cfg.wrist_show_angle_deg() - 40.0).abs() < 1e-5);
+        assert!((cfg.wrist_hide_angle_deg() - 55.0).abs() < 1e-5);
+        assert!((cfg.wrist_gaze_angle_deg() - 28.0).abs() < 1e-5);
+        assert_eq!(cfg.wrist_fade_in_ms(), 200);
+        assert_eq!(cfg.wrist_fade_out_ms(), 160);
+        assert!((cfg.n("/wrist_ui/width_m", 0.0) - 0.14).abs() < 1e-6);
+        assert!((cfg.n("/vr_console/width_m", 0.0) - 0.64).abs() < 1e-6);
+        assert!((cfg.n("/vr_console/height_m", 0.0) - 0.36).abs() < 1e-6);
+        assert!((cfg.n("/vr_console/distance_m", 0.0) - 0.85).abs() < 1e-6);
+        assert!((cfg.n("/vr_console/below_m", 0.0) - 0.05).abs() < 1e-6);
+        assert!((cfg.n("/vr_console/tilt_deg", 0.0) - (-6.0)).abs() < 1e-6);
+        assert!(cfg.data["vr_console"]["transform"].is_null());
+
+        cfg.data["review"]["backend"] = "kagi".into();
+        assert_eq!(cfg.review_backend(), "kagi");
+        cfg.data["review"]["backend"] = "llm".into();
+        assert_eq!(cfg.review_backend(), "llm");
+        cfg.data["review"]["backend"] = "invalid".into();
+        assert_eq!(cfg.review_backend(), "auto");
+
+        cfg.data["wrist_ui"]["auto_hide"] = false.into();
+        assert!(!cfg.wrist_auto_hide());
+        cfg.data["wrist_ui"]["show_angle_deg"] = 45.0.into();
+        cfg.data["wrist_ui"]["hide_angle_deg"] = 30.0.into();
+        assert!(cfg.wrist_hide_angle_deg() >= cfg.wrist_show_angle_deg() + 2.0);
+        cfg.data["wrist_ui"]["fade_in_ms"] = 9999.into();
+        assert_eq!(cfg.wrist_fade_in_ms(), 2000);
+
+        // Legacy YAML without new keys still loads cleanly with defaults intact.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.yaml");
+        fs::write(
+            &path,
+            "provider: soniox\nui:\n  lang: ko\nwrist_ui:\n  hand: right\n",
+        )
+        .unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.s("/wrist_ui/hand"), "right");
+        assert!(loaded.wrist_auto_hide());
+        assert_eq!(loaded.review_backend(), "auto");
+        assert!(!loaded.b("/ui/sidebar_collapsed"));
+        assert!((loaded.n("/vr_console/width_m", 0.0) - 0.64).abs() < 1e-6);
     }
 }

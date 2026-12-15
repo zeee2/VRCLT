@@ -1,8 +1,11 @@
-use super::{Command, Layout, Part, Rect};
-use crate::theme::{self, CJK, PRETENDARD, PRETENDARD_BOLD, SKY, Scripts, TEXT};
+use super::{Align, Layout, Part, Rect, VR_CTA_BG, VR_SHEEN};
+use crate::theme::{
+    self, CJK, MARK_BG, MARK_BLUE, MARK_IVORY, PRETENDARD, PRETENDARD_BOLD, Scripts,
+};
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use eframe::egui::Color32;
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Brand,
@@ -19,6 +22,8 @@ pub enum Icon {
     Globe,
     Restart,
     Play,
+    Stop,
+    Close,
     Minus,
     Plus,
     Reset,
@@ -27,6 +32,9 @@ pub enum Icon {
     Wrist,
     History,
     Engine,
+    Console,
+    Review,
+    Scan,
 }
 pub struct Renderer {
     regular: FontRef<'static>,
@@ -78,7 +86,7 @@ impl Canvas {
         pixel[3] = (255. * total).round() as u8;
     }
     fn round(&mut self, b: Rect, r: i32, c: Color32) {
-        if c.a() == 0 {
+        if c.a() == 0 || b.w <= 0 || b.h <= 0 {
             return;
         }
         let rgba = c.to_srgba_unmultiplied();
@@ -111,6 +119,18 @@ impl Canvas {
             }
         }
     }
+    /// Ultra-subtle 1px top-edge glass sheen (inset 0 1px 0 rgba(255,255,255,0.045)).
+    fn top_sheen(&mut self, b: Rect, r: i32) {
+        if b.w <= 4 || b.h <= 4 || b.y < 0 || b.y >= self.height {
+            return;
+        }
+        let inset = r.min(b.w / 2).min(b.h / 2).max(2);
+        let a = (b.x + inset).clamp(0, self.width);
+        let z = (b.x + b.w - inset).clamp(0, self.width);
+        for x in a..z {
+            self.dot(x, b.y, VR_SHEEN, 1.);
+        }
+    }
     fn line(&mut self, a: (f32, f32), b: (f32, f32), w: f32, c: Color32) {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len = (dx * dx + dy * dy).max(0.001);
@@ -133,7 +153,7 @@ impl Canvas {
         let pos = |x: f32, y: f32| (b.x as f32 + s * x, b.y as f32 + s * y);
         let path = |canvas: &mut Self, pts: &[(f32, f32)]| {
             for p in pts.windows(2) {
-                canvas.line(pos(p[0].0, p[0].1), pos(p[1].0, p[1].1), 2. * s, c);
+                canvas.line(pos(p[0].0, p[0].1), pos(p[1].0, p[1].1), 1.9 * s, c);
             }
         };
         let bounds = |x: i32, y: i32, w: i32, h: i32| {
@@ -154,20 +174,42 @@ impl Canvas {
             }
         };
         match icon {
-            Icon::Brand | Icon::Talk => {
-                let (a, d) = if icon == Icon::Brand {
-                    (TEXT, SKY)
-                } else {
-                    (c, c)
-                };
-                self.round(bounds(1, 2, 14, 10), (3. * s) as i32, a);
-                self.line(pos(5., 11.), pos(4., 14.), 2.5 * s, a);
-                self.round(bounds(9, 10, 14, 10), (3. * s) as i32, d);
-                self.line(pos(18., 19.), pos(20., 22.), 2.5 * s, d);
+            Icon::Brand => {
+                // Official VRCLT brand mark: #192C3D squircle + ivory & blue speech bubbles.
+                self.round(b, (5.5 * s).round() as i32, MARK_BG);
+                self.round(bounds(3, 4, 12, 8), (2.5 * s) as i32, MARK_IVORY);
+                self.line(pos(6., 11.), pos(5., 14.), 2.2 * s, MARK_IVORY);
+                self.round(bounds(8, 10, 14, 10), (3.0 * s) as i32, MARK_BG);
+                self.round(bounds(9, 11, 12, 8), (2.5 * s) as i32, MARK_BLUE);
+                self.line(pos(18., 18.), pos(19.5, 20.5), 2.2 * s, MARK_BLUE);
+            }
+            Icon::Talk => {
+                self.round(bounds(2, 3, 13, 9), (2.8 * s) as i32, c);
+                self.line(pos(5.5, 11.5), pos(4.5, 14.5), 2.2 * s, c);
+                path(
+                    self,
+                    &[
+                        (10., 13.),
+                        (21., 13.),
+                        (21., 20.),
+                        (16., 20.),
+                        (19., 22.5),
+                        (13., 20.),
+                        (10., 20.),
+                        (10., 13.),
+                    ],
+                );
             }
             Icon::Next | Icon::Chevron => path(self, &[(9., 5.), (16., 12.), (9., 19.)]),
             Icon::Back => path(self, &[(15., 5.), (8., 12.), (15., 19.)]),
             Icon::Play => path(self, &[(7., 4.), (20., 12.), (7., 20.), (7., 4.)]),
+            Icon::Stop => {
+                self.round(bounds(6, 6, 12, 12), (2.5 * s).round() as i32, c);
+            }
+            Icon::Close => {
+                path(self, &[(6., 6.), (18., 18.)]);
+                path(self, &[(18., 6.), (6., 18.)]);
+            }
             Icon::Voice => {
                 path(
                     self,
@@ -296,6 +338,37 @@ impl Canvas {
                 ring(self, 9., 8., 2.2, 2.2);
                 ring(self, 15., 16., 2.2, 2.2);
             }
+            Icon::Console => {
+                path(
+                    self,
+                    &[(3., 5.), (21., 5.), (21., 19.), (3., 19.), (3., 5.)],
+                );
+                path(self, &[(9., 5.), (9., 19.)]);
+                path(self, &[(12., 10.), (18., 10.)]);
+                path(self, &[(12., 14.), (16., 14.)]);
+            }
+            Icon::Review => {
+                path(
+                    self,
+                    &[
+                        (12., 3.),
+                        (19., 6.),
+                        (19., 13.),
+                        (12., 21.),
+                        (5., 13.),
+                        (5., 6.),
+                        (12., 3.),
+                    ],
+                );
+                path(self, &[(9., 12.), (11.5, 14.5), (15.5, 9.5)]);
+            }
+            Icon::Scan => {
+                path(self, &[(4., 8.), (4., 4.), (8., 4.)]);
+                path(self, &[(16., 4.), (20., 4.), (20., 8.)]);
+                path(self, &[(20., 16.), (20., 20.), (16., 20.)]);
+                path(self, &[(8., 20.), (4., 20.), (4., 16.)]);
+                path(self, &[(6., 12.), (18., 12.)]);
+            }
         }
     }
 }
@@ -353,6 +426,7 @@ impl Renderer {
         faces.extend(theme::world_faces().iter().map(|face| &face.0));
         faces
     }
+    #[allow(clippy::too_many_arguments)]
     fn text(
         &self,
         canvas: &mut Canvas,
@@ -360,7 +434,7 @@ impl Renderer {
         text: &str,
         size: f32,
         bold: bool,
-        centered: bool,
+        align: Align,
         color: Color32,
     ) {
         let faces = self.faces(text, bold);
@@ -385,10 +459,10 @@ impl Renderer {
         let f = if bold { &self.bold } else { &self.regular };
         let metrics = f.as_scaled(size);
         let mut x = b.x as f32
-            + if centered {
-                (b.w as f32 - width) / 2.
-            } else {
-                0.
+            + match align {
+                Align::Left => 0.,
+                Align::Center => (b.w as f32 - width) / 2.,
+                Align::Right => (b.w as f32 - width).max(0.),
             };
         let y = b.y as f32 + (b.h as f32 - metrics.height()) / 2. + metrics.ascent();
         for (c, advance) in chars {
@@ -409,17 +483,18 @@ impl Renderer {
             x += advance;
         }
     }
+    #[cfg(test)]
     pub fn render(
         &self,
         layout: &Layout,
-        hover: Option<&Command>,
-        pressed: Option<&Command>,
+        hover: Option<&super::Command>,
+        pressed: Option<&super::Command>,
     ) -> Vec<u8> {
-        let index = |command: &Command| {
+        let index = |command: &super::Command| {
             layout
                 .parts
                 .iter()
-                .position(|p| matches!(p, Part::Surface{command: Some(c), ..} if c == command))
+                .position(|p| matches!(p, Part::Surface { command: Some(c), .. } if c == command))
         };
         self.render_targets(layout, hover.and_then(index), pressed.and_then(index))
     }
@@ -441,43 +516,50 @@ impl Renderer {
                     radius,
                     fill,
                     stroke,
-                    ..
+                    sheen,
+                    command,
                 } => {
-                    let hot = Some(index) == hover;
+                    let hot = command.is_some() && Some(index) == hover;
                     let down = hot && Some(index) == pressed;
-                    let border = if hot {
-                        Some(if down { TEXT } else { SKY })
-                    } else {
-                        *stroke
-                    };
                     let [fr, fg, fb, fa] = fill.to_srgba_unmultiplied();
-                    let inner = if down {
+                    // Zero-outline tonal elevation on hover/press (no boxed border rings).
+                    let inner = if *fill == VR_CTA_BG {
+                        if down {
+                            Color32::from_rgb(208, 218, 248)
+                        } else if hot {
+                            Color32::from_rgb(225, 232, 255)
+                        } else {
+                            *fill
+                        }
+                    } else if down {
                         Color32::from_rgba_unmultiplied(
-                            fr.saturating_add(16),
-                            fg.saturating_add(18),
-                            fb.saturating_add(22),
-                            fa.saturating_add(14),
+                            fr.saturating_add(18),
+                            fg.saturating_add(22),
+                            fb.saturating_add(30),
+                            fa.saturating_add(24),
                         )
                     } else if hot {
                         Color32::from_rgba_unmultiplied(
-                            fr.saturating_add(8),
-                            fg.saturating_add(9),
-                            fb.saturating_add(12),
-                            fa.saturating_add(10),
+                            fr.saturating_add(10),
+                            fg.saturating_add(14),
+                            fb.saturating_add(22),
+                            fa.saturating_add(16),
                         )
                     } else {
                         *fill
                     };
-                    if let Some(color) = border {
-                        let n = if hot { 2 } else { 1 };
+                    if let Some(color) = *stroke {
                         canvas.round(*rect, *radius, color);
-                        canvas.round(rect.inset(n), (*radius - n).max(0), inner);
+                        canvas.round(rect.inset(1), (*radius - 1).max(0), inner);
                     } else {
                         canvas.round(*rect, *radius, inner);
                     }
+                    if *sheen {
+                        canvas.top_sheen(*rect, *radius);
+                    }
                 }
-                Part::Label(rect, s, size, weight, center, c) => {
-                    self.text(&mut canvas, *rect, s, *size as f32, *weight, *center, *c)
+                Part::Label(rect, s, size, weight, align, c) => {
+                    self.text(&mut canvas, *rect, s, *size as f32, *weight, *align, *c)
                 }
                 Part::Icon(rect, id, c) => canvas.icon(*id, *rect, *c),
             }

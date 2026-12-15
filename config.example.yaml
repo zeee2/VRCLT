@@ -214,10 +214,17 @@ ui:
   caption_font_size: 17       # conversation text in the console, independent of overlay.font_size
   lang: ""                    # ""=auto | en | ko | ja | zh
   close_action: tray          # tray | exit; window close button behavior
+  sidebar_collapsed: false    # compact 60px icon rail when true
 
 wrist_ui:                     # SteamVR wrist watch menu
   enabled: true
   hand: left
+  auto_hide: true             # wrist-angle smoothstep fade hide/show
+  show_angle_deg: 40.0        # fade in when wrist normal is within this angle of HMD
+  hide_angle_deg: 55.0        # hysteresis threshold to fade out
+  gaze_angle_deg: 28.0        # gaze cone angle toward wrist panel
+  fade_in_ms: 200
+  fade_out_ms: 160
   width_m: 0.14
   offset: [-0.0509, -0.065, 0.0891]
   tilt_deg: 185.636
@@ -228,6 +235,14 @@ wrist_ui:                     # SteamVR wrist watch menu
     - [-0.5603464900411016, 0.8278939425076023, -0.024512937396587796, 0.08914393734081485]
   pointer_tilt_deg: 50.0
   font: bundled:NotoSansCJKkr-Bold.otf
+
+vr_console:                   # SteamVR in-world floating console popup
+  width_m: 0.64
+  height_m: 0.36
+  distance_m: 0.85
+  below_m: 0.05
+  tilt_deg: -6.0
+  transform: null             # auto-managed after repositioning in VR
 
 steamvr:
   register: true              # enable auto-start on first registration

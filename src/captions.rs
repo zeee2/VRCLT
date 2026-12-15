@@ -19,12 +19,12 @@ pub struct Row {
 }
 fn speaker_color(id: &str) -> Color32 {
     let palette = [
-        [125, 190, 246],
-        [238, 184, 110],
-        [140, 212, 172],
-        [204, 164, 232],
-        [239, 152, 174],
-        [129, 211, 218],
+        [125, 211, 252], // 화자 1: #7DD3FC Sky Blue
+        [253, 186, 116], // 화자 2: #FDBA74 Warm Apricot
+        [134, 239, 172], // 화자 3: #86EFAC Soft Green
+        [249, 168, 212], // 화자 4: #F9A8D4 Soft Rose
+        [253, 224, 71],  // 화자 5: #FDE047 Soft Gold
+        [103, 232, 249], // 화자 6: #67E8F9 Soft Cyan
     ];
     let index = id
         .parse::<i64>()
@@ -71,9 +71,9 @@ impl Row {
                 String::new()
             },
             color: if is_chatbox {
-                Color32::from_rgb(216, 180, 254)
-            } else if outbound && c.speaker.is_empty() {
-                theme::SKY
+                theme::SPEAKER_CHATBOX
+            } else if outbound {
+                theme::SPEAKER_ME
             } else {
                 speaker_color(&c.speaker)
             },
@@ -445,8 +445,8 @@ mod tests {
                 ("화자 2", "말하는 중", true)
             ]
         );
-        assert_eq!(rows[0].color, Color32::from_rgb(125, 190, 246));
-        assert_eq!(rows[1].color, Color32::from_rgb(238, 184, 110));
+        assert_eq!(rows[0].color, Color32::from_rgb(125, 211, 252));
+        assert_eq!(rows[1].color, Color32::from_rgb(253, 186, 116));
         let mut pixels = vec![Color32::TRANSPARENT; 520 * 160];
         TextRenderer::default().draw(&rows, 520, 160, 23., &mut pixels);
         for r in &rows[..2] {
@@ -529,7 +529,7 @@ mod tests {
             false,
         );
         assert_eq!(row.label, "[Chatbox] Momo");
-        assert_eq!(row.color, Color32::from_rgb(216, 180, 254));
+        assert_eq!(row.color, theme::SPEAKER_CHATBOX);
         assert_eq!(row.original, "V睡いくね");
         assert_eq!(row.body, "V수면 갈게요");
 
@@ -545,5 +545,78 @@ mod tests {
             false,
         );
         assert_eq!(plain.label, "[Chatbox]");
+    }
+
+    #[test]
+    fn distinct_speaker_colors_for_me_speakers_and_chatbox() {
+        let me = Row::new(
+            &Caption {
+                source: "안녕".into(),
+                text: "こんにちは".into(),
+                speaker: String::new(),
+            },
+            Lang::Ko,
+            false,
+            false,
+            true,
+        );
+        let me_diarized = Row::new(
+            &Caption {
+                source: "안녕".into(),
+                text: "こんにちは".into(),
+                speaker: "1".into(),
+            },
+            Lang::Ko,
+            false,
+            false,
+            true,
+        );
+        let spk1 = Row::new(
+            &Caption {
+                source: "Hi".into(),
+                text: "안녕".into(),
+                speaker: "1".into(),
+            },
+            Lang::Ko,
+            false,
+            false,
+            false,
+        );
+        let spk2 = Row::new(
+            &Caption {
+                source: "Hey".into(),
+                text: "어이".into(),
+                speaker: "2".into(),
+            },
+            Lang::Ko,
+            false,
+            false,
+            false,
+        );
+        let chatbox = Row::new(
+            &Caption {
+                source: "V睡".into(),
+                text: "V수면".into(),
+                speaker: "[Chatbox] A".into(),
+            },
+            Lang::Ko,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(me.color, Color32::from_rgb(94, 234, 212));
+        assert_eq!(me_diarized.color, theme::SPEAKER_ME);
+        assert_eq!(spk1.color, Color32::from_rgb(125, 211, 252));
+        assert_eq!(spk2.color, Color32::from_rgb(253, 186, 116));
+        assert_eq!(chatbox.color, Color32::from_rgb(216, 180, 254));
+        let colors = [me.color, spk1.color, spk2.color, chatbox.color];
+        for i in 0..colors.len() {
+            for j in (i + 1)..colors.len() {
+                assert_ne!(
+                    colors[i], colors[j],
+                    "speaker colors {i} and {j} must be distinct"
+                );
+            }
+        }
     }
 }

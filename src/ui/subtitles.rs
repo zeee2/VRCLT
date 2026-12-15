@@ -21,6 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[allow(dead_code)]
 pub(super) fn history(
     ui: &mut Ui,
     lines: &[(Instant, Row)],
@@ -31,10 +32,10 @@ pub(super) fn history(
     let space_below_title =
         ui.clip_rect().height() - (ui.next_widget_position().y - ui.max_rect().top());
     let frame = Frame::new()
-        .fill(INK)
-        .stroke(Stroke::new(1_f32, LINE))
+        .fill(WELL)
+        .stroke(Stroke::NONE)
         .inner_margin(Margin::symmetric(16, 12))
-        .corner_radius(12);
+        .corner_radius(14);
     let height = (space_below_title - frame.total_margin().sum().y).clamp(98., 220.);
     frame
         .show(ui, |ui| {
@@ -84,6 +85,7 @@ pub(super) fn history(
         .inner
 }
 
+#[allow(dead_code)]
 pub(super) fn font_picker(
     ui: &mut Ui,
     id: &str,
@@ -200,48 +202,52 @@ impl DesktopOverlay {
         };
         let mut size = bounds.size();
         let mut reset = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(bold(
-                lang.t(
-                    "오버레이 창",
-                    "Overlay window",
-                    "字幕ウィンドウ",
-                    "字幕窗口",
-                ),
-                15.,
-            ));
-            for (label, value) in [
-                (lang.t("너비", "Width", "幅", "宽度"), &mut size.x),
-                (lang.t("높이", "Height", "高さ", "高度"), &mut size.y),
-            ] {
-                ui.horizontal(|ui| {
-                    hint(ui, label);
-                    ui.add(
-                        DragValue::new(value)
-                            .speed(1.)
-                            .fixed_decimals(0)
-                            .suffix(" px"),
-                    );
-                });
-            }
-            reset = ui
-                .button(lang.t(
-                    "기본 위치와 크기",
-                    "Reset position and size",
-                    "位置とサイズを戻す",
-                    "重置大小和位置",
-                ))
+        group_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(bold(
+                    lang.t(
+                        "오버레이 창",
+                        "Overlay window",
+                        "字幕ウィンドウ",
+                        "字幕窗口",
+                    ),
+                    13.5,
+                ));
+                for (label, value) in [
+                    (lang.t("너비", "Width", "幅", "宽度"), &mut size.x),
+                    (lang.t("높이", "Height", "高さ", "高度"), &mut size.y),
+                ] {
+                    ui.horizontal(|ui| {
+                        hint(ui, label);
+                        ui.add(
+                            DragValue::new(value)
+                                .speed(1.)
+                                .fixed_decimals(0)
+                                .suffix(" px"),
+                        );
+                    });
+                }
+                reset = secondary(
+                    ui,
+                    lang.t(
+                        "기본 위치와 크기",
+                        "Reset position and size",
+                        "位置とサイズを戻す",
+                        "重置大小和位置",
+                    ),
+                )
                 .clicked();
+            });
+            hint(
+                ui,
+                lang.t(
+                    "창 안쪽을 끌어 이동하고 가장자리를 끌어 크기를 조절하세요.",
+                    "Drag inside the window to move it or drag an edge to resize it.",
+                    "内側をドラッグして移動、端をドラッグしてサイズを変更できます。",
+                    "拖动窗口内部可移动，拖动边缘可调整大小。",
+                ),
+            );
         });
-        hint(
-            ui,
-            lang.t(
-                "창 안쪽을 끌어 이동하고 가장자리를 끌어 크기를 조절하세요.",
-                "Drag inside the window to move it or drag an edge to resize it.",
-                "内側をドラッグして移動、端をドラッグしてサイズを変更できます。",
-                "拖动窗口内部可移动，拖动边缘可调整大小。",
-            ),
-        );
         if reset || size != bounds.size() {
             let next = if reset {
                 default_bounds(platform::primary_work_area())

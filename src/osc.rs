@@ -82,6 +82,7 @@ pub enum Action {
     SpeechFilter(bool),
     Nemotron(bool),
     TextOnly(bool),
+    #[allow(dead_code)]
     StartSession,
     Interface(&'static str),
     SpeakerContext,
@@ -101,6 +102,10 @@ pub enum Action {
     SetChatboxReaderMode(String),
     SetChatboxReaderInterval(f64),
     SetChatboxOcrLang(String),
+    ToggleWristAutoHide,
+    ToggleWristHand,
+    #[allow(dead_code)]
+    ResetPanel(crate::vr::Panel),
     ReviewDecision(String, bool),
     Language(String),
     SubtitleLanguage(String),
@@ -127,7 +132,7 @@ pub async fn listen(
             Err(e) => {
                 health.store(3, Relaxed);
                 let _ = tx.send(Action::Warning(format!("OSC: {e}")));
-                ctx.request_repaint();
+                crate::platform::wake_console(&ctx);
                 return;
             }
         };

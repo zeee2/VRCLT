@@ -21,8 +21,8 @@ use hands::{Frame, Hands};
 use menu::{Command, Menu};
 use openvr_sys as vr;
 use parking_lot::Mutex;
-pub use placement::Placement;
-use placement::{Panel, Pose, Size};
+pub use placement::{Panel, Placement};
+use placement::{Pose, Size, WristAngle};
 use std::{
     ffi::CString,
     fs,
@@ -46,11 +46,31 @@ struct View {
     history: Arc<crate::history::TranslationHistory>,
     review: Option<Arc<crate::review::Review>>,
 }
+impl View {
+    fn mic_ratio(&self) -> f32 {
+        if !self.running {
+            return 0.;
+        }
+        let Some(lane) = self.routes[0].as_ref() else {
+            return 0.;
+        };
+        let level = lane.level.load(Ordering::Relaxed);
+        if level == 0 {
+            return 0.;
+        }
+        let db = 20. * ((level.max(1) as f32) / 32768.).log10();
+        ((db + 60.) / 60.).clamp(0., 1.)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum DisplayChange {
     Font(i32),
+    #[allow(dead_code)]
     Scale(i32),
     Original,
+    Lines(i32),
+    HoldSec(i32),
 }
 impl DisplayChange {
     pub fn apply(self, cfg: &mut Config) {
@@ -69,6 +89,15 @@ impl DisplayChange {
                 let height = (cfg.n("/overlay/height_m", 0.225) * next / width).clamp(0.10, 0.60);
                 cfg.data["overlay"]["width_m"] = next.into();
                 cfg.data["overlay"]["height_m"] = height.into();
+            }
+            Self::Lines(step) => {
+                cfg.data["overlay"]["lines"] = (cfg.n("/overlay/lines", 3.) as i32 + step)
+                    .clamp(1, 6)
+                    .into()
+            }
+            Self::HoldSec(step) => {
+                let next = (cfg.n("/overlay/display_sec", 7.).round() as i32 + step).clamp(3, 15);
+                cfg.data["overlay"]["display_sec"] = f64::from(next).into();
             }
         }
     }
@@ -94,6 +123,12 @@ pub fn creation_settings_changed(old: &Config, new: &Config) -> bool {
             "/wrist_ui/tilt_deg",
             "/wrist_ui/roll_deg",
             "/wrist_ui/offset",
+            "/vr_console/transform",
+            "/vr_console/width_m",
+            "/vr_console/height_m",
+            "/vr_console/distance_m",
+            "/vr_console/below_m",
+            "/vr_console/tilt_deg",
             "/overlay/enabled",
             "/overlay/transform",
             "/overlay/tilt_deg",
@@ -108,6 +143,7 @@ pub fn creation_settings_changed(old: &Config, new: &Config) -> bool {
         .any(|path| old.data.pointer(path) != new.data.pointer(path))
 }
 impl Vr {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         cfg: Config,
         routes: Routes,
@@ -180,6 +216,7 @@ impl Vr {
             worker,
         })
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &self,
         cfg: Config,
@@ -235,7 +272,17 @@ struct WristFade {
     updated: Option<Instant>,
 }
 impl WristFade {
+    #[cfg(test)]
     fn sample(&mut self, target: Option<u32>, now: Instant) -> (Option<u32>, f32) {
+        self.sample_with(target, now, 200, 160)
+    }
+    fn sample_with(
+        &mut self,
+        target: Option<u32>,
+        now: Instant,
+        fade_in_ms: u64,
+        fade_out_ms: u64,
+    ) -> (Option<u32>, f32) {
         let elapsed = self
             .updated
             .replace(now)
@@ -243,9 +290,15 @@ impl WristFade {
         // Advance the previous direction up to this sample, then accept the
         // new target. Reversing gaze retains the exact current opacity.
         self.phase = if self.showing {
-            (self.phase + elapsed / 0.20).min(1.)
+            if fade_in_ms == 0 {
+                1.
+            } else {
+                (self.phase + elapsed / (fade_in_ms as f32 / 1000.)).min(1.)
+            }
+        } else if fade_out_ms == 0 {
+            0.
         } else {
-            (self.phase - elapsed / 0.16).max(0.)
+            (self.phase - elapsed / (fade_out_ms as f32 / 1000.)).max(0.)
         };
         if let Some(hand) = target {
             if self.hand != Some(hand) {
@@ -341,24 +394,37 @@ fn caption_rgba(
         pixel.to_srgba_unmultiplied()
     }
 }
-fn draw_handles(rgba: &mut [u8], height: usize) {
-    let reach = (height / 3).clamp(12 * CAPTION_DENSITY, 36 * CAPTION_DENSITY);
+
+/// Draws Atmospheric Blue (`#4F8FF7`) corner L-brackets + bottom resize grip ticks
+/// around any active edit panel (`Panel::Wrist`, `Panel::Console`, or `Panel::Captions`).
+fn draw_handles(rgba: &mut [u8], width: usize, height: usize, scale: usize) {
+    let s = scale.max(1);
+    let thick = 3 * s;
+    let arm = (height / 5).clamp(16 * s, 38 * s);
+    let reach = (height / 3).clamp(14 * s, 36 * s);
+    let accent = [79, 143, 247, 248]; // #4F8FF7
+    let hi = [139, 180, 248, 248]; // #8BB4F8
     for y in 0..height {
-        for x in 0..W {
-            let side = x.min(W - 1 - x);
+        for x in 0..width {
+            let side = x.min(width - 1 - x);
+            let vert = y.min(height - 1 - y);
             let bottom = height - 1 - y;
-            let line = side + bottom;
-            if side < 2 * CAPTION_DENSITY
-                || y < 2 * CAPTION_DENSITY
-                || bottom < 2 * CAPTION_DENSITY
-                || (line < reach && line % (9 * CAPTION_DENSITY) < 3 * CAPTION_DENSITY)
-            {
-                let i = (y * W + x) * 4;
-                rgba[i..i + 4].copy_from_slice(&[100, 210, 255, 245]);
+            let diag = side + bottom;
+            let corner_bracket = (side < thick && vert < arm) || (vert < thick && side < arm);
+            let resize_grip = diag < reach && diag >= 6 * s && diag % (8 * s) < 3 * s;
+            if corner_bracket || resize_grip {
+                let i = (y * width + x) * 4;
+                rgba[i..i + 4].copy_from_slice(if resize_grip && !corner_bracket {
+                    &hi
+                } else {
+                    &accent
+                });
             }
         }
     }
 }
+
+/// Clips rounded overlay corners with optional subtle top-edge glass sheen (zero boxed borders).
 fn finish_glass_overlay(rgba: &mut [u8], width: usize, height: usize, editing: bool) {
     let radius = (16 * CAPTION_DENSITY) as f32;
     for y in 0..height {
@@ -369,9 +435,8 @@ fn finish_glass_overlay(rgba: &mut [u8], width: usize, height: usize, editing: b
             let i = (y * width + x) * 4;
             if corner > radius {
                 rgba[i..i + 4].fill(0);
-            } else if !editing && (dx < 1.5 || dy < 1.5 || corner > radius - 1.5) && rgba[i + 3] > 0
-            {
-                let a = 0.16_f32;
+            } else if !editing && y < 2 && corner <= radius - 1. && rgba[i + 3] > 0 {
+                let a = 0.045_f32;
                 for c in &mut rgba[i..i + 3] {
                     *c = (*c as f32 * (1. - a) + 255. * a).round() as u8;
                 }
@@ -379,6 +444,7 @@ fn finish_glass_overlay(rgba: &mut [u8], width: usize, height: usize, editing: b
         }
     }
 }
+
 fn render(
     state: &Mutex<Arc<View>>,
     alive: &AtomicBool,
@@ -410,6 +476,7 @@ fn render(
             }
         }
         let mut wrist = 0;
+        let mut console = 0;
         let mut sub = 0;
         let mut review_panel = 0;
         let mut dash = 0;
@@ -427,14 +494,23 @@ fn render(
             check(ov.SetOverlayAlpha.unwrap()(wrist, 0.))?;
             check(ov.SetOverlayWidthInMeters.unwrap()(
                 wrist,
-                c.n("/wrist_ui/width_m", 0.14).clamp(0.05, 0.5) as f32,
+                Size::configured_for(Panel::Wrist, c).width,
             ))?;
+        }
+        if wrist != 0 || c.b("/overlay/enabled") || c.b("/steamvr/dashboard_panel") {
+            create(c"vrclt.rust.console", &mut console)?;
+            check(ov.SetOverlayWidthInMeters.unwrap()(
+                console,
+                Size::configured_for(Panel::Console, c).width,
+            ))?;
+            check(ov.SetOverlaySortOrder.unwrap()(console, 150))?;
+            check(ov.HideOverlay.unwrap()(console))?;
         }
         if c.b("/overlay/enabled") {
             create(c"vrclt.rust.captions", &mut sub)?;
             check(ov.SetOverlayWidthInMeters.unwrap()(
                 sub,
-                c.n("/overlay/width_m", 0.6).clamp(0.45, 1.6) as f32,
+                Size::configured_for(Panel::Captions, c).width,
             ))?;
         }
         if c.b("/review/enabled") {
@@ -465,9 +541,7 @@ fn render(
                 .to_rgba8();
             textures.upload(thumb, img.as_raw(), img.width(), img.height())?;
         }
-        let left = c.s("/wrist_ui/hand") != "right";
-        let role = if left { 1 } else { 2 };
-        let marks = if wrist != 0 || sub != 0 || review_panel != 0 {
+        let marks = if wrist != 0 || console != 0 || sub != 0 || review_panel != 0 {
             create(c"vrclt.rust.pointer", &mut laser)?;
             create(c"vrclt.rust.cursor", &mut dot)?;
             Some((
@@ -479,17 +553,29 @@ fn render(
         };
         let mut marks = marks;
         let tilt = Pose::pitch(-c.n("/wrist_ui/pointer_tilt_deg", 50.) as f32);
-        let wrist_width = c.n("/wrist_ui/width_m", 0.14).clamp(0.05, 0.5) as f32;
         let mut hands = Hands::new(
             Panel::Wrist.configured(c),
+            Size::configured_for(Panel::Wrist, c),
+            Panel::Console.configured(c),
+            Size::configured_for(Panel::Console, c),
             Panel::Captions.configured(c),
-            Size::configured(c),
+            Size::configured_for(Panel::Captions, c),
         );
-        let mut saved_size = hands.size;
+        let mut saved_watch_size = hands.watch_size;
+        let mut saved_console_size = hands.console_size;
+        let mut saved_caption_size = hands.size;
         let mut menu = Menu::default();
-        let painter = (wrist != 0 || dash != 0).then(panel_ui::Renderer::default);
+        let painter = (wrist != 0 || console != 0 || dash != 0).then(panel_ui::Renderer::default);
         let mut layout = wrist::Layout::default();
-        let mut last_focus = (None, None);
+        let mut last_wrist_focus = (None, None);
+        let mut last_wrist_edit = false;
+        let mut last_wrist_width = hands.watch_size.width;
+        let mut console_layout = panel_ui::Layout::new(dashboard::WIDTH, dashboard::HEIGHT);
+        let mut last_console_focus = (None, None);
+        let mut last_console_edit = false;
+        let mut console_visible = false;
+        let mut last_console_pose = None;
+        let mut last_console_width = hands.console_size.width;
         let mut dash_layout = panel_ui::Layout::new(dashboard::WIDTH, dashboard::HEIGHT);
         let mut dash_pointer = dashboard::Pointer::default();
         let mut dash_focus = (None, None);
@@ -507,26 +593,30 @@ fn render(
         let mut last_caption = Vec::new();
         let mut caption_visible = false;
         let mut last_font = 0.;
-        let mut last_width = c.n("/overlay/width_m", 0.6).clamp(0.45, 1.6) as f32;
+        let mut last_width = hands.size.width;
         let mut last_height = 0;
+        let mut last_review_width = c.n("/review/width_m", 0.55).clamp(0.35, 0.8) as f32;
         let renderer =
             (sub != 0 || review_panel != 0).then(crate::captions::TextRenderer::for_headset);
         let mut buffer = Vec::new();
         let mut img = Vec::new();
-        let mut last_review: Option<String> = None;
+        let mut last_review: Option<(String, String, String, String)> = None;
         let mut review_visible = false;
         let mut last_review_gesture: Option<f32> = None;
         let mut last_history_gesture: Option<f32> = None;
         let mut last_history_seq: u64 = 0;
         let caption_thread = Arc::new(thread::current());
-        let background = eframe::egui::Color32::from_rgba_unmultiplied(18, 20, 26, 192);
-        let background_rgba = background.to_srgba_unmultiplied();
+        let caption_bg = crate::theme::VR_CAPTION;
+        let caption_bg_rgba = caption_bg.to_srgba_unmultiplied();
+        let review_bg = crate::theme::VR_PANEL;
+        let review_bg_rgba = review_bg.to_srgba_unmultiplied();
         let mut tracking = WristTracking::default();
         let mut fade = WristFade::default();
         let mut last_wrist_alpha = 0.;
         let mut attached = None;
         let mut previous_view: Option<Arc<View>> = None;
         let mut health = Instant::now();
+        let mut last_mic_sample = Instant::now();
         let hz = sys.GetFloatTrackedDeviceProperty.unwrap()(
             0,
             vr::ETrackedDeviceProperty_Prop_DisplayFrequency_Float,
@@ -555,15 +645,24 @@ fn render(
             } else {
                 c.s("/ui/lang")
             });
-            let mut changed = false;
+            let mut wrist_changed = false;
+            let mut console_changed = false;
             let mut dash_changed = false;
             if let Some(action) = menu.poll() {
                 send(action);
             }
-            let filter_status = dashboard::filter_status(menu.dashboard, &view, l);
+            let filter_status = dashboard::filter_status(menu.screen, &view, l);
             if filter_status != last_filter_status {
                 last_filter_status = filter_status;
                 menu.dirty = true;
+            }
+            if last_mic_sample.elapsed() >= Duration::from_millis(100) {
+                last_mic_sample = Instant::now();
+                let quantized = ((view.mic_ratio() * 12.).round() / 12.).clamp(0., 1.);
+                if (quantized - menu.mic_level).abs() > 0.01 {
+                    menu.mic_level = quantized;
+                    menu.dirty = true;
+                }
             }
             let view_changed = !previous_view
                 .as_ref()
@@ -574,10 +673,27 @@ fn render(
                         lane.wake_on_caption(&caption_thread);
                     }
                 }
-                let config_size = Size::configured(c);
-                if saved_size != config_size {
-                    hands.size = config_size;
-                    saved_size = config_size;
+                let cfg_watch = Size::configured_for(Panel::Wrist, c);
+                if saved_watch_size != cfg_watch {
+                    hands.watch_size = cfg_watch;
+                    saved_watch_size = cfg_watch;
+                }
+                let cfg_console = Size::configured_for(Panel::Console, c);
+                if saved_console_size != cfg_console {
+                    hands.console_size = cfg_console;
+                    saved_console_size = cfg_console;
+                }
+                let cfg_caption = Size::configured_for(Panel::Captions, c);
+                if saved_caption_size != cfg_caption {
+                    hands.size = cfg_caption;
+                    saved_caption_size = cfg_caption;
+                }
+                if review_panel != 0 {
+                    let rw = c.n("/review/width_m", 0.55).clamp(0.35, 0.8) as f32;
+                    if (rw - last_review_width).abs() > 1e-4 {
+                        check(ov.SetOverlayWidthInMeters.unwrap()(review_panel, rw))?;
+                        last_review_width = rw;
+                    }
                 }
             }
             let dashboard = ov.IsDashboardVisible.unwrap()();
@@ -624,6 +740,11 @@ fn render(
                     dash_pointer.clear();
                 }
             }
+            let role = if c.s("/wrist_ui/hand") != "right" {
+                1
+            } else {
+                2
+            };
             let hand = if wrist != 0 {
                 sys.GetTrackedDeviceIndexForControllerRole.unwrap()(role)
             } else {
@@ -644,7 +765,7 @@ fn render(
                 let gesture = (frame.trigger && y.abs() > 0.6).then_some(y.signum());
                 if let Some(review) = &view.review
                     && let Some(prompt) = review.snapshot()
-                    && last_review.as_deref() == Some(prompt.id.as_str())
+                    && last_review.as_ref().map(|k| k.0.as_str()) == Some(prompt.id.as_str())
                     && gesture.is_some()
                     && gesture != last_review_gesture
                 {
@@ -661,6 +782,7 @@ fn render(
                 last_review_gesture = Some(0.);
             }
             if menu.screen == Screen::History
+                && menu.console_open
                 && let Some(frame) = sample.input
             {
                 let y = frame.stick[1];
@@ -677,7 +799,15 @@ fn render(
             } else {
                 last_history_gesture = None;
             }
-            let feedback = hands.tick(sample.input, menu.edit, &layout, wrist_width);
+            let wrist_angle = WristAngle::configured(c);
+            let feedback = hands.tick(
+                sample.input,
+                menu.edit,
+                menu.console_open,
+                wrist_angle,
+                &layout,
+                &console_layout,
+            );
             let clicked = feedback.click.is_some();
             if let Some(placement) = feedback.placed {
                 send(Action::PlacePanel(placement));
@@ -688,12 +818,12 @@ fn render(
                     let defaults = Config::default();
                     let pose = match panel {
                         Panel::Wrist => panel.configured(&defaults),
-                        Panel::Captions => panel.fallback(&defaults),
+                        Panel::Captions | Panel::Console => panel.fallback(&defaults),
                     };
                     let p = Placement {
                         panel,
                         pose,
-                        size: (panel == Panel::Captions).then(|| Size::configured(&defaults)),
+                        size: Some(Size::configured_for(panel, &defaults)),
                     };
                     hands.apply(p);
                     send(Action::PlacePanel(p));
@@ -703,81 +833,109 @@ fn render(
                 }
             }
             if let Some(renderer) = &renderer {
-                if last_sub != Some(hands.captions) {
-                    pointer::relative(ov, sub, 0, hands.captions)?;
-                    last_sub = Some(hands.captions);
-                }
-                let editing = menu.edit == Some(Panel::Captions);
-                let value = crate::captions::recent_pair(
-                    view.routes[0]
-                        .as_deref()
-                        .filter(|_| c.b("/dashboard/subtitles_on")),
-                    view.routes[1].as_deref(),
-                    l,
-                    c.n("/overlay/lines", 3.).clamp(1., 80.) as usize,
-                    c.n("/overlay/display_sec", 7.),
-                    c.b("/overlay/show_source"),
-                );
-                let font = c.n("/overlay/font_size", 27.).clamp(18., 72.) as f32;
-                let width = hands.size.width;
-                if width != last_width {
-                    check(ov.SetOverlayWidthInMeters.unwrap()(sub, width))?;
-                    last_width = width;
-                }
-                let height = (W as f32 * hands.size.height / width).round() as usize;
-                if value != last_caption
-                    || font != last_font
-                    || height != last_height
-                    || last_edit != editing
-                {
-                    let show = !value.is_empty() || editing;
-                    if show {
-                        let edit_hint;
-                        let rows =
-                            if value.is_empty() {
-                                edit_hint = [crate::captions::Row::new(&Caption {
-                                text: l.t("그립으로 이동    아래 모서리는 트리거로 크기 조정",
-                                    "Grip to move    Drag a lower corner with the trigger",
-                                    "グリップで移動    下の角はトリガーでサイズ調整",
-                                    "握把移动    扳机拖动下角缩放").into(),
-                                ..Default::default()
-                            }, l, false, false, false)];
+                if sub != 0 {
+                    if last_sub != Some(hands.captions) {
+                        pointer::relative(ov, sub, 0, hands.captions)?;
+                        last_sub = Some(hands.captions);
+                    }
+                    let editing = menu.edit == Some(Panel::Captions);
+                    let value = crate::captions::recent_pair(
+                        view.routes[0]
+                            .as_deref()
+                            .filter(|_| c.b("/dashboard/subtitles_on")),
+                        view.routes[1].as_deref(),
+                        l,
+                        c.n("/overlay/lines", 3.).clamp(1., 80.) as usize,
+                        c.n("/overlay/display_sec", 7.),
+                        c.b("/overlay/show_source"),
+                    );
+                    let font = c.n("/overlay/font_size", 27.).clamp(18., 72.) as f32;
+                    let width = hands.size.width;
+                    if (width - last_width).abs() > 1e-4 {
+                        check(ov.SetOverlayWidthInMeters.unwrap()(sub, width))?;
+                        last_width = width;
+                    }
+                    let height = (W as f32 * hands.size.height / width).round() as usize;
+                    if value != last_caption
+                        || font != last_font
+                        || height != last_height
+                        || last_edit != editing
+                    {
+                        let show = !value.is_empty() || editing;
+                        if show {
+                            let edit_hint;
+                            let rows = if value.is_empty() {
+                                edit_hint = [crate::captions::Row::new(
+                                    &Caption {
+                                        text: l
+                                            .t(
+                                                "그립으로 이동    아래 모서리는 트리거로 크기 조정",
+                                                "Grip to move    Drag a lower corner with the trigger",
+                                                "グリップで移動    下の角はトリガーでサイズ調整",
+                                                "握把移动    扳机拖动下角缩放",
+                                            )
+                                            .into(),
+                                        ..Default::default()
+                                    },
+                                    l,
+                                    false,
+                                    false,
+                                    false,
+                                )];
                                 &edit_hint[..]
                             } else {
                                 &value[..]
                             };
-                        buffer.resize(W * height, background);
-                        buffer.fill(background);
-                        renderer.draw(rows, W, height, font * CAPTION_DENSITY as f32, &mut buffer);
-                        img.resize(W * height * 4, 0);
-                        for (dst, &pixel) in img.chunks_exact_mut(4).zip(&buffer) {
-                            dst.copy_from_slice(&caption_rgba(pixel, background, background_rgba));
+                            buffer.resize(W * height, caption_bg);
+                            buffer.fill(caption_bg);
+                            renderer.draw(
+                                rows,
+                                W,
+                                height,
+                                font * CAPTION_DENSITY as f32,
+                                &mut buffer,
+                            );
+                            img.resize(W * height * 4, 0);
+                            for (dst, &pixel) in img.chunks_exact_mut(4).zip(&buffer) {
+                                dst.copy_from_slice(&caption_rgba(
+                                    pixel,
+                                    caption_bg,
+                                    caption_bg_rgba,
+                                ));
+                            }
+                            finish_glass_overlay(&mut img, W, height, editing);
+                            if editing {
+                                draw_handles(&mut img, W, height, CAPTION_DENSITY);
+                            }
+                            textures.upload(sub, &img, W as u32, height as u32)?;
                         }
-                        if editing {
-                            draw_handles(&mut img, height);
-                        } else {
-                            finish_glass_overlay(&mut img, W, height, false);
+                        if show != caption_visible {
+                            check(if show {
+                                ov.ShowOverlay.unwrap()(sub)
+                            } else {
+                                ov.HideOverlay.unwrap()(sub)
+                            })?;
+                            caption_visible = show;
                         }
-                        textures.upload(sub, &img, W as u32, height as u32)?;
+                        last_caption = value;
+                        last_font = font;
+                        last_height = height;
+                        last_edit = editing;
                     }
-                    if show != caption_visible {
-                        check(if show {
-                            ov.ShowOverlay.unwrap()(sub)
-                        } else {
-                            ov.HideOverlay.unwrap()(sub)
-                        })?;
-                        caption_visible = show;
-                    }
-                    last_caption = value;
-                    last_font = font;
-                    last_height = height;
-                    last_edit = editing;
                 }
             }
             if review_panel != 0 {
                 let prompt = view.review.as_ref().and_then(|review| review.snapshot());
-                let key = prompt.as_ref().map(|prompt| prompt.id.clone());
+                let key = prompt.as_ref().map(|prompt| {
+                    (
+                        prompt.id.clone(),
+                        prompt.reverse.clone(),
+                        prompt.error.clone(),
+                        prompt.reason.clone(),
+                    )
+                });
                 if key != last_review {
+                    menu.dirty = true;
                     if let (Some(renderer), Some(prompt)) = (renderer.as_ref(), prompt.as_ref()) {
                         let width = W;
                         let height = 540;
@@ -798,7 +956,7 @@ fn render(
                         } else {
                             prompt.reverse.as_str()
                         };
-                        let rows = [
+                        let mut rows = vec![
                             crate::captions::Row {
                                 label: l.t("원문", "Original", "原文", "原文").into(),
                                 color: crate::theme::MUTE,
@@ -810,7 +968,7 @@ fn render(
                                 label: l
                                     .t("보낼 번역", "Outgoing", "送信する訳文", "发送译文")
                                     .into(),
-                                color: crate::theme::SKY,
+                                color: crate::theme::ACCENT_TEXT,
                                 original: String::new(),
                                 body: prompt.translated.clone(),
                                 partial: false,
@@ -818,31 +976,40 @@ fn render(
                             crate::captions::Row {
                                 label: l.t("역번역", "Back-translation", "逆翻訳", "回译").into(),
                                 color: if prompt.error.is_empty() {
-                                    crate::theme::MINT
+                                    crate::theme::SPEAKER_ME
                                 } else {
-                                    crate::theme::ALERT
+                                    crate::theme::ROSE_TEXT
                                 },
                                 original: String::new(),
                                 body: reverse_text.into(),
                                 partial: false,
                             },
-                            crate::captions::Row {
-                                label: String::new(),
-                                color: crate::theme::MUTE,
-                                original: String::new(),
-                                body: l
-                                    .t(
-                                        "트리거 + 스틱 위: 전송 / 아래: 거절 (5초 후 자동 거절)",
-                                        "Trigger + Stick Up: Send / Down: Reject (5s auto reject)",
-                                        "トリガー + スティック上: 送信 / 下: 拒否 (5秒で自動拒否)",
-                                        "扳机 + 摇杆上: 发送 / 下: 拒绝 (5秒自动拒绝)",
-                                    )
-                                    .into(),
-                                partial: true,
-                            },
                         ];
-                        buffer.resize(width * height, background);
-                        buffer.fill(background);
+                        if !prompt.reason.is_empty() {
+                            rows.push(crate::captions::Row {
+                                label: l.t("확인 필요", "Needs check", "要確認", "需确认").into(),
+                                color: crate::theme::ROSE_TEXT,
+                                original: String::new(),
+                                body: prompt.reason.clone(),
+                                partial: false,
+                            });
+                        }
+                        rows.push(crate::captions::Row {
+                            label: String::new(),
+                            color: crate::theme::MUTE,
+                            original: String::new(),
+                            body: l
+                                .t(
+                                    "트리거 + 스틱 위: 전송 / 아래: 거절 (5초 후 자동 거절)",
+                                    "Trigger + Stick Up: Send / Down: Reject (5s auto reject)",
+                                    "トリガー + スティック上: 送信 / 下: 拒否 (5秒で自動拒否)",
+                                    "扳机 + 摇杆上: 发送 / 下: 拒绝 (5秒自动拒绝)",
+                                )
+                                .into(),
+                            partial: true,
+                        });
+                        buffer.resize(width * height, review_bg);
+                        buffer.fill(review_bg);
                         renderer.draw(
                             &rows,
                             width,
@@ -852,7 +1019,7 @@ fn render(
                         );
                         img.resize(width * height * 4, 0);
                         for (dst, &pixel) in img.chunks_exact_mut(4).zip(&buffer) {
-                            dst.copy_from_slice(&caption_rgba(pixel, background, background_rgba));
+                            dst.copy_from_slice(&caption_rgba(pixel, review_bg, review_bg_rgba));
                         }
                         finish_glass_overlay(&mut img, width, height, false);
                         textures.upload(review_panel, &img, width as u32, height as u32)?;
@@ -867,7 +1034,7 @@ fn render(
                     last_review = key;
                 }
             }
-            if (menu.screen == Screen::History || menu.dashboard == Screen::History)
+            if matches!(menu.screen, Screen::History | Screen::Live)
                 && let Some((seq, _)) = view.history.changes(last_history_seq)
             {
                 last_history_seq = seq;
@@ -875,48 +1042,131 @@ fn render(
             }
             if menu.dirty || view_changed {
                 if dash != 0 {
-                    let next = dashboard::layout(&menu, &view, l);
+                    let next = dashboard::layout(&menu, &view, l, false);
                     if next != dash_layout {
                         dash_layout = next;
                         dash_changed = true;
+                    }
+                }
+                if console != 0 {
+                    let next = dashboard::layout(&menu, &view, l, true);
+                    if next != console_layout {
+                        console_layout = next;
+                        console_changed = true;
                     }
                 }
                 if wrist != 0 {
                     let next = wrist::Layout::build(&menu, &view, l);
                     if next != layout {
                         layout = next;
-                        changed = true;
+                        wrist_changed = true;
                     }
                 }
                 menu.dirty = false;
                 previous_view = Some(view.clone());
             }
+            let mut haptic_duration: u16 = 0;
             if let Some(painter) = painter.as_ref().filter(|_| wrist != 0) {
-                let hover = feedback
-                    .wrist_uv
-                    .and_then(|(u, v)| layout.hit(u, v))
-                    .cloned();
-                let focus = (hover, hands.pressed().cloned());
-                if changed || focus != last_focus {
-                    let img = painter.render(&layout, focus.0.as_ref(), focus.1.as_ref());
-                    textures.upload(wrist, &img, wrist::WIDTH as u32, wrist::HEIGHT as u32)?;
-                    if other != u32::MAX && !dashboard {
-                        let duration = if clicked {
-                            1800
-                        } else if focus.1.is_some() && focus.1 != last_focus.1 {
-                            1100
-                        } else if focus.0.is_some() && focus.0 != last_focus.0 {
-                            500
-                        } else {
-                            0
-                        };
-                        if duration > 0 {
-                            if let Some(pulse) = sys.TriggerHapticPulse {
-                                pulse(other, 0, duration);
-                            }
-                        }
+                let w_hover = feedback.wrist_uv.and_then(|(u, v)| layout.target(u, v));
+                let w_pressed = hands
+                    .pressed_for(Panel::Wrist)
+                    .and_then(|cmd| w_hover.filter(|(_, c)| *c == cmd).map(|(i, _)| i));
+                let focus = (w_hover.map(|(i, _)| i), w_pressed);
+                let editing = menu.edit == Some(Panel::Wrist);
+                if (hands.watch_size.width - last_wrist_width).abs() > 1e-4 {
+                    check(ov.SetOverlayWidthInMeters.unwrap()(
+                        wrist,
+                        hands.watch_size.width,
+                    ))?;
+                    last_wrist_width = hands.watch_size.width;
+                }
+                if wrist_changed || focus != last_wrist_focus || editing != last_wrist_edit {
+                    let mut pixels = painter.render_targets(&layout, focus.0, focus.1);
+                    if editing {
+                        draw_handles(
+                            &mut pixels,
+                            wrist::WIDTH as usize,
+                            wrist::HEIGHT as usize,
+                            1,
+                        );
                     }
-                    last_focus = focus;
+                    textures.upload(wrist, &pixels, wrist::WIDTH as u32, wrist::HEIGHT as u32)?;
+                    if focus.1.is_some() && focus.1 != last_wrist_focus.1 {
+                        haptic_duration = haptic_duration.max(1100);
+                    } else if focus.0.is_some() && focus.0 != last_wrist_focus.0 {
+                        haptic_duration = haptic_duration.max(500);
+                    }
+                    last_wrist_focus = focus;
+                    last_wrist_edit = editing;
+                }
+            }
+            if let Some(painter) = painter.as_ref().filter(|_| console != 0) {
+                let show_console =
+                    (menu.console_open || menu.edit == Some(Panel::Console)) && !dashboard;
+                if show_console {
+                    if last_console_pose != Some(hands.console) {
+                        pointer::relative(ov, console, 0, hands.console)?;
+                        last_console_pose = Some(hands.console);
+                    }
+                    if (hands.console_size.width - last_console_width).abs() > 1e-4 {
+                        check(ov.SetOverlayWidthInMeters.unwrap()(
+                            console,
+                            hands.console_size.width,
+                        ))?;
+                        last_console_width = hands.console_size.width;
+                    }
+                    let c_hover = feedback
+                        .console_uv
+                        .and_then(|(u, v)| console_layout.target(u, v));
+                    let c_pressed = hands
+                        .pressed_for(Panel::Console)
+                        .and_then(|cmd| c_hover.filter(|(_, c)| *c == cmd).map(|(i, _)| i));
+                    let focus = (c_hover.map(|(i, _)| i), c_pressed);
+                    let editing = menu.edit == Some(Panel::Console);
+                    if console_changed
+                        || focus != last_console_focus
+                        || editing != last_console_edit
+                        || !console_visible
+                    {
+                        let mut pixels = painter.render_targets(&console_layout, focus.0, focus.1);
+                        if editing {
+                            draw_handles(
+                                &mut pixels,
+                                dashboard::WIDTH as usize,
+                                dashboard::HEIGHT as usize,
+                                1,
+                            );
+                        }
+                        textures.upload(
+                            console,
+                            &pixels,
+                            dashboard::WIDTH as u32,
+                            dashboard::HEIGHT as u32,
+                        )?;
+                        if focus.1.is_some() && focus.1 != last_console_focus.1 {
+                            haptic_duration = haptic_duration.max(1100);
+                        } else if focus.0.is_some() && focus.0 != last_console_focus.0 {
+                            haptic_duration = haptic_duration.max(500);
+                        }
+                        last_console_focus = focus;
+                        last_console_edit = editing;
+                    }
+                    if !console_visible {
+                        check(ov.ShowOverlay.unwrap()(console))?;
+                        console_visible = true;
+                    }
+                } else if console_visible {
+                    check(ov.HideOverlay.unwrap()(console))?;
+                    console_visible = false;
+                    last_console_focus = (None, None);
+                }
+            }
+            if other != u32::MAX && !dashboard {
+                let duration = if clicked { 1800 } else { haptic_duration };
+                if duration > 0 {
+                    if let Some(pulse) = sys.TriggerHapticPulse {
+                        pulse(other, 0, duration);
+                    }
                 }
             }
             if dash != 0 {
@@ -945,25 +1195,37 @@ fn render(
                 cursor.show(
                     ov,
                     feedback.cursor,
-                    if hands.engaged { 0.006 } else { 0.024 },
+                    if feedback.wrist_uv.is_some() {
+                        0.006
+                    } else if feedback.console_uv.is_some() {
+                        0.014
+                    } else {
+                        0.020
+                    },
                 )?;
             }
             if wrist != 0 {
+                let wrist_editing =
+                    menu.edit == Some(Panel::Wrist) || hands.dragging() == Some(Panel::Wrist);
                 let looking = if dashboard {
                     Some(false)
+                } else if wrist_editing && hand != u32::MAX {
+                    Some(true)
                 } else {
                     sample.head_and_wrist.map(|(head, w)| {
-                        head.looking_at(
+                        head.wrist_visible(
                             w.compose(hands.watch),
                             tracking
                                 .last_visible
                                 .is_some_and(|(index, _)| index == hand),
+                            wrist_angle,
                         )
                     })
                 };
                 let now = Instant::now();
                 let target = tracking.display(hand, looking, now);
-                let (visible_hand, alpha) = fade.sample(target, now);
+                let (visible_hand, alpha) =
+                    fade.sample_with(target, now, c.wrist_fade_in_ms(), c.wrist_fade_out_ms());
                 if alpha != last_wrist_alpha {
                     check(ov.SetOverlayAlpha.unwrap()(wrist, alpha))?;
                     last_wrist_alpha = alpha;
@@ -981,10 +1243,11 @@ fn render(
                 }
                 attached = visible_hand;
             }
-            let tracking = attached.is_some() || menu.edit.is_some() && !dashboard;
+            let active_tracking =
+                attached.is_some() || console_visible || (menu.edit.is_some() && !dashboard);
             let live_captions = sub != 0 && view.routes.iter().any(Option::is_some);
-            if tracking && !live_captions {
-                // Sample the hands at the headset cadence while the wrist UI or placement tool is in use.
+            if active_tracking && !live_captions {
+                // Sample the hands at the headset cadence while the wrist UI, console popup, or placement tool is in use.
                 if !ov
                     .WaitFrameSync
                     .is_some_and(|wait| wait(sync_timeout_ms) == 0)
@@ -994,7 +1257,7 @@ fn render(
             } else {
                 // The compositor's blocking wait cannot be interrupted by a
                 // caption. Keep the same hand cadence and wake on new words.
-                let cadence = if tracking {
+                let cadence = if active_tracking {
                     frame_time
                 } else {
                     Duration::from_millis(33)
@@ -1002,7 +1265,7 @@ fn render(
                 thread::park_timeout(cadence.saturating_sub(tick_start.elapsed()));
             }
         }
-        for h in [dot, laser, thumb, dash, wrist, sub, review_panel]
+        for h in [dot, laser, thumb, dash, console, wrist, sub, review_panel]
             .into_iter()
             .filter(|&h| h != 0)
         {

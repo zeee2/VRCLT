@@ -1,7 +1,7 @@
 use super::{
     menu::Command,
-    placement::{Panel, Placement, Pose, Resize, Size},
-    wrist,
+    panel_ui::Layout,
+    placement::{Panel, Placement, Pose, Resize, Size, WristAngle},
 };
 
 #[derive(Clone, Copy)]
@@ -17,6 +17,7 @@ pub struct Frame {
 pub struct Feedback {
     pub click: Option<Command>,
     pub wrist_uv: Option<(f32, f32)>,
+    pub console_uv: Option<(f32, f32)>,
     pub placed: Option<Placement>,
     pub beam: Option<(Pose, f32)>,
     pub cursor: Option<Pose>,
@@ -35,18 +36,31 @@ impl Drag {
 }
 pub struct Hands {
     pub watch: Pose,
+    pub watch_size: Size,
+    pub console: Pose,
+    pub console_size: Size,
     pub captions: Pose,
     pub size: Size,
     pub engaged: bool,
     drag: Option<Drag>,
-    pressed: Option<Command>,
+    pressed: Option<(Panel, Command)>,
     trigger: bool,
     grip: bool,
 }
 impl Hands {
-    pub fn new(watch: Pose, captions: Pose, size: Size) -> Self {
+    pub fn new(
+        watch: Pose,
+        watch_size: Size,
+        console: Pose,
+        console_size: Size,
+        captions: Pose,
+        size: Size,
+    ) -> Self {
         Self {
             watch,
+            watch_size,
+            console,
+            console_size,
             captions,
             size,
             engaged: false,
@@ -57,23 +71,42 @@ impl Hands {
         }
     }
     fn placement(&self, panel: Panel) -> Placement {
-        Placement {
-            panel,
-            pose: if panel == Panel::Wrist {
-                self.watch
-            } else {
-                self.captions
+        match panel {
+            Panel::Wrist => Placement {
+                panel,
+                pose: self.watch,
+                size: Some(self.watch_size),
             },
-            size: (panel == Panel::Captions).then_some(self.size),
+            Panel::Console => Placement {
+                panel,
+                pose: self.console,
+                size: Some(self.console_size),
+            },
+            Panel::Captions => Placement {
+                panel,
+                pose: self.captions,
+                size: Some(self.size),
+            },
         }
     }
     pub fn apply(&mut self, p: Placement) {
         match p.panel {
-            Panel::Wrist => self.watch = p.pose,
+            Panel::Wrist => {
+                self.watch = p.pose;
+                if let Some(s) = p.size {
+                    self.watch_size = Size::for_panel(Panel::Wrist, s.width, s.height);
+                }
+            }
+            Panel::Console => {
+                self.console = p.pose;
+                if let Some(s) = p.size {
+                    self.console_size = Size::for_panel(Panel::Console, s.width, s.height);
+                }
+            }
             Panel::Captions => {
                 self.captions = p.pose;
                 if let Some(s) = p.size {
-                    self.size = s;
+                    self.size = Size::for_panel(Panel::Captions, s.width, s.height);
                 }
             }
         }
@@ -87,15 +120,23 @@ impl Hands {
         self.grip = true;
         self.engaged = false;
     }
-    pub fn pressed(&self) -> Option<&Command> {
-        self.pressed.as_ref()
+    pub fn pressed_for(&self, panel: Panel) -> Option<&Command> {
+        self.pressed
+            .as_ref()
+            .and_then(|(p, cmd)| (*p == panel).then_some(cmd))
     }
+    pub fn dragging(&self) -> Option<Panel> {
+        self.drag.map(|d| d.original().panel)
+    }
+    #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
         input: Option<Frame>,
         edit: Option<Panel>,
-        layout: &wrist::Layout,
-        wrist_width: f32,
+        console_open: bool,
+        wrist_angle: WristAngle,
+        wrist_layout: &Layout,
+        console_layout: &Layout,
     ) -> Feedback {
         let mut out = Feedback::default();
         let Some(frame) = input else {
@@ -111,50 +152,105 @@ impl Hands {
             }
         }
         let was_engaged = self.engaged;
-        self.engaged = wrist.is_some_and(|w| frame.head.looking_at(w, self.engaged))
+        let force_wrist = edit == Some(Panel::Wrist)
             || self
                 .drag
                 .is_some_and(|d| d.original().panel == Panel::Wrist);
+        self.engaged = wrist
+            .is_some_and(|w| force_wrist || frame.head.wrist_visible(w, self.engaged, wrist_angle));
+        let console_visible = console_open || edit == Some(Panel::Console);
         let caption_edit = edit == Some(Panel::Captions);
-        let watch_size = Size {
-            width: wrist_width,
-            height: wrist_width * wrist::HEIGHT as f32 / wrist::WIDTH as f32,
+
+        let watch_margin = if edit == Some(Panel::Wrist) {
+            0.015
+        } else {
+            0.
         };
         let watch_hit = wrist
             .filter(|_| self.engaged)
-            .and_then(|w| w.hit(frame.pointer, 1.2))
-            .filter(|&p| watch_size.contains(p, 0.));
-        let captions = frame.head.compose(self.captions);
-        let caption_hit = caption_edit
-            .then(|| captions.hit(frame.pointer, 2.))
+            .and_then(|w| w.hit_dist(frame.pointer, 1.4))
+            .filter(|&(p, _)| self.watch_size.contains(p, watch_margin));
+
+        let console_world = frame.head.compose(self.console);
+        let console_margin = if edit == Some(Panel::Console) {
+            0.03
+        } else {
+            0.
+        };
+        let console_hit = console_visible
+            .then(|| console_world.hit_dist(frame.pointer, 2.5))
             .flatten()
-            .filter(|&p| self.size.contains(p, 0.04));
-        let target = watch_hit
-            .map(|xy| (Panel::Wrist, wrist.unwrap(), xy))
-            .or_else(|| caption_hit.map(|xy| (Panel::Captions, captions, xy)));
-        if let Some((_, base, [x, y])) = target {
+            .filter(|&(p, _)| self.console_size.contains(p, console_margin));
+
+        let captions_world = frame.head.compose(self.captions);
+        let caption_hit = caption_edit
+            .then(|| captions_world.hit_dist(frame.pointer, 2.5))
+            .flatten()
+            .filter(|&(p, _)| self.size.contains(p, 0.04));
+
+        // Pick closest ray intersection across active surfaces.
+        let mut target: Option<(Panel, Pose, [f32; 2], f32)> = None;
+        let mut consider = |panel: Panel, world: Pose, hit: Option<([f32; 2], f32)>| {
+            if let Some((xy, dist)) = hit {
+                if target.is_none_or(|(_, _, _, best)| dist < best) {
+                    target = Some((panel, world, xy, dist));
+                }
+            }
+        };
+        if let Some(w) = wrist {
+            consider(Panel::Wrist, w, watch_hit);
+        }
+        consider(Panel::Console, console_world, console_hit);
+        consider(Panel::Captions, captions_world, caption_hit);
+
+        if let Some((_, base, [x, y], _)) = target {
             out.cursor = Some(base.offset([x, y, 0.004]));
         }
-        if self.engaged || caption_edit {
+        if self.engaged || console_visible || caption_edit {
             let length = out
                 .cursor
                 .map(|p| distance(frame.pointer.pos(), p.pos()))
-                .unwrap_or(if caption_edit { 1.4 } else { 0.512 })
+                .unwrap_or(if console_visible || caption_edit {
+                    1.2
+                } else {
+                    0.512
+                })
                 .clamp(0.03, 2.5);
             out.beam = Some((beam_pose(frame.pointer, frame.head, length), length));
         }
-        let wrist_uv =
-            watch_hit.map(|[x, y]| (0.5 + x / watch_size.width, 0.5 + y / watch_size.height));
-        let click = wrist_uv.and_then(|(u, v)| layout.hit(u, v));
+
+        let wrist_uv = target
+            .filter(|(p, _, xy, _)| *p == Panel::Wrist && self.watch_size.contains(*xy, 0.))
+            .map(|(_, _, [x, y], _)| {
+                (
+                    0.5 + x / self.watch_size.width,
+                    0.5 + y / self.watch_size.height,
+                )
+            });
+        let console_uv = target
+            .filter(|(p, _, xy, _)| *p == Panel::Console && self.console_size.contains(*xy, 0.))
+            .map(|(_, _, [x, y], _)| {
+                (
+                    0.5 + x / self.console_size.width,
+                    0.5 + y / self.console_size.height,
+                )
+            });
+        let hit_cmd = wrist_uv
+            .and_then(|(u, v)| wrist_layout.hit(u, v).map(|c| (Panel::Wrist, c)))
+            .or_else(|| {
+                console_uv.and_then(|(u, v)| console_layout.hit(u, v).map(|c| (Panel::Console, c)))
+            });
+
         let fresh_trigger = frame.trigger && !self.trigger;
         let fresh_grip = frame.grip && !self.grip;
         if self.drag.is_none() {
-            if let Some((panel, world, xy)) = target.filter(|(p, _, _)| Some(*p) == edit) {
+            if let Some((panel, world, xy, _)) = target.filter(|(p, _, _, _)| Some(*p) == edit) {
                 let original = self.placement(panel);
-                if panel == Panel::Captions && fresh_trigger {
-                    self.drag = self.size.corner(xy).map(|side| Drag::Resize {
+                let panel_size = original.size.unwrap();
+                if fresh_trigger {
+                    self.drag = panel_size.corner_for(panel, xy).map(|side| Drag::Resize {
                         original,
-                        resize: Resize::new(self.captions, self.size, side, xy),
+                        resize: Resize::new(panel, original.pose, panel_size, side, xy),
                     });
                 }
                 if self.drag.is_none() && fresh_grip {
@@ -169,13 +265,13 @@ impl Hands {
             Some(d) => {
                 self.pressed = None;
                 let original = d.original();
+                let anchor = if original.panel == Panel::Wrist {
+                    frame.wrist.unwrap()
+                } else {
+                    frame.head
+                };
                 let held = match d {
                     Drag::Move { offset, .. } if frame.grip => {
-                        let anchor = if original.panel == Panel::Wrist {
-                            frame.wrist.unwrap()
-                        } else {
-                            frame.head
-                        };
                         self.apply(Placement {
                             pose: anchor.inverse().compose(frame.pointer).compose(offset),
                             ..original
@@ -184,10 +280,13 @@ impl Hands {
                     }
                     Drag::Resize { resize, .. } if frame.trigger => {
                         if let Some((pose, size)) =
-                            resize.update(frame.head.inverse().compose(frame.pointer))
+                            resize.update(anchor.inverse().compose(frame.pointer))
                         {
-                            self.captions = pose;
-                            self.size = size;
+                            self.apply(Placement {
+                                panel: original.panel,
+                                pose,
+                                size: Some(size),
+                            });
                         }
                         true
                     }
@@ -200,14 +299,25 @@ impl Hands {
             }
             None => {
                 out.wrist_uv = wrist_uv;
-                if !self.engaged {
+                out.console_uv = console_uv;
+                if !self.engaged && matches!(self.pressed, Some((Panel::Wrist, _))) {
                     self.pressed = None;
                 }
-                if fresh_trigger && was_engaged {
-                    self.pressed = click.cloned();
+                if !console_visible && matches!(self.pressed, Some((Panel::Console, _))) {
+                    self.pressed = None;
+                }
+                if fresh_trigger {
+                    if let Some((panel, cmd)) = hit_cmd {
+                        if panel != Panel::Wrist || was_engaged {
+                            self.pressed = Some((panel, cmd.clone()));
+                        }
+                    }
                 }
                 if !frame.trigger && self.trigger {
-                    out.click = self.pressed.take().filter(|cmd| Some(cmd) == click);
+                    out.click = self
+                        .pressed
+                        .take()
+                        .and_then(|(panel, cmd)| (hit_cmd == Some((panel, &cmd))).then_some(cmd));
                 }
             }
         }

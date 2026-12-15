@@ -63,16 +63,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         height: img.height(),
         rgba: img.into_raw(),
     };
+    let size = platform::console_size();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("VRCLT")
             .with_decorations(false)
-            .with_min_inner_size([780., 540.])
+            .with_resizable(false)
+            .with_maximize_button(false)
+            .with_inner_size(size)
+            .with_min_inner_size(size)
+            .with_max_inner_size(size)
             .with_icon(icon.clone()),
-        window_builder: Some(Box::new(|builder| {
-            builder.with_inner_size(platform::console_size())
+        window_builder: Some(Box::new(move |builder| {
+            builder
+                .with_resizable(false)
+                .with_maximize_button(false)
+                .with_inner_size(size)
+                .with_min_inner_size(size)
+                .with_max_inner_size(size)
         })),
         centered: true,
+        persist_window: false,
         ..Default::default()
     };
     Ok(eframe::run_native(

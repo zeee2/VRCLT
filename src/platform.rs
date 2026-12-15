@@ -11,6 +11,74 @@ use windows_sys::Win32::{
 
 static CONSOLE_HWND: AtomicIsize = AtomicIsize::new(0);
 
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: HWND,
+        dw_attribute: u32,
+        pv_attribute: *const std::ffi::c_void,
+        cb_attribute: u32,
+    ) -> i32;
+}
+
+fn apply_rounded_window(hwnd: HWND) {
+    use windows_sys::Win32::{
+        Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn},
+        UI::HiDpi::GetDpiForWindow,
+    };
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWCP_ROUND: u32 = 2;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+
+    unsafe {
+        let dark: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            mem::size_of_val(&dark) as u32,
+        );
+        let border_none: u32 = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const border_none).cast(),
+            mem::size_of_val(&border_none) as u32,
+        );
+        let corner: u32 = DWMWCP_ROUND;
+        let hr = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corner).cast(),
+            mem::size_of_val(&corner) as u32,
+        );
+        if hr == 0 {
+            SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        } else {
+            let mut r: RECT = mem::zeroed();
+            if GetWindowRect(hwnd, &mut r) != 0 {
+                let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.;
+                let rad = (28. * scale).round() as i32;
+                let rgn =
+                    CreateRoundRectRgn(0, 0, r.right - r.left + 1, r.bottom - r.top + 1, rad, rad);
+                if !rgn.is_null() {
+                    let _ = SetWindowRgn(hwnd, rgn, 1);
+                }
+            }
+        }
+    }
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(iter::once(0)).collect()
 }
@@ -22,6 +90,7 @@ pub fn register_console(cc: &eframe::CreationContext<'_>) {
     if let Ok(RawWindowHandle::Win32(handle)) = cc.window_handle().map(|w| w.as_raw()) {
         let hwnd = handle.hwnd.get();
         CONSOLE_HWND.store(hwnd, Ordering::Relaxed);
+        apply_rounded_window(hwnd as HWND);
         cc.egui_ctx
             .data_mut(|d| d.insert_temp(console_window_id(), hwnd));
     }
@@ -84,12 +153,11 @@ pub fn ensure_console_visible(ctx: &eframe::egui::Context) {
     ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
     ctx.request_repaint();
 }
+pub const CONSOLE_WIDTH: f32 = 940.;
+pub const CONSOLE_HEIGHT: f32 = 640.;
+
 pub fn console_size() -> [f32; 2] {
-    let area = primary_work_area();
-    [
-        (area.width() - 20.).clamp(780., 980.),
-        (area.height() - 24.).clamp(540., 828.),
-    ]
+    [CONSOLE_WIDTH, CONSOLE_HEIGHT]
 }
 fn monitor_area(
     monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR,

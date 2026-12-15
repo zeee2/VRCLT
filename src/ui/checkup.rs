@@ -46,7 +46,39 @@ impl Studio {
         self.checks.open = true;
         self.checks.note.clear();
         self.checks.preview = None;
+        self.checks.finder = None;
         self.discover(ctx);
+    }
+    pub(super) fn open_mic_finder(&mut self, ctx: &Context) {
+        self.checks.open = true;
+        self.checks.note.clear();
+        self.checks.preview = None;
+        if !self.devices_ready && self.devices_rx.is_none() {
+            self.discover(ctx);
+        }
+        let inputs = self
+            .devices
+            .inputs
+            .iter()
+            .filter(|n| !virtual_device(n))
+            .map(|n| {
+                (
+                    n.clone(),
+                    Capture::start(n.clone(), CaptureMode::Meter, ctx.clone()),
+                    false,
+                )
+            })
+            .collect();
+        self.checks.finder = Some(Finder {
+            inputs,
+            manual: None,
+        });
+    }
+    pub(super) fn check_issue_count(&self) -> usize {
+        if !self.devices_ready {
+            return 0;
+        }
+        self.check_items().iter().filter(|item| !item.ok).count()
     }
     fn apply_plan(&mut self, plan: &Plan, ctx: &Context) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -123,13 +155,13 @@ impl Studio {
         let modal = Modal::new(Id::new("connection-check"))
             .frame(
                 Frame::new()
-                    .fill(PAPER)
-                    .inner_margin(22)
-                    .corner_radius(14)
-                    .stroke(Stroke::new(1_f32, LINE)),
+                    .fill(MODAL)
+                    .inner_margin(20)
+                    .corner_radius(18)
+                    .stroke(Stroke::NONE),
             )
             .show(ctx, |ui| {
-                ui.set_width((ctx.screen_rect().width() - 84.).clamp(280., 665.));
+                ui.set_width((ctx.screen_rect().width() - 84.).clamp(280., 610.));
                 ui.horizontal(|ui| {
                     ui.label(bold(
                         if self.checks.finder.is_some() {
@@ -140,21 +172,25 @@ impl Studio {
                                 "查找麦克风",
                             )
                         } else {
-                            l.t("설정 체크", "Setup check", "設定チェック", "设置检查")
+                            l.t(
+                                "원클릭 설정 체크",
+                                "Setup check",
+                                "設定チェック",
+                                "设置检查",
+                            )
                         },
-                        22.,
+                        18.,
                     ));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        close = ui.button(l.t("닫기", "Close", "閉じる", "关闭")).clicked();
+                        close = secondary(ui, l.t("닫기", "Close", "閉じる", "关闭")).clicked();
                     });
                 });
-                ui.add_space(4.);
-                ui.separator();
+                ui.add_space(10.);
                 ScrollArea::vertical()
                     .id_salt("check-body")
-                    .max_height((ctx.screen_rect().height() - 150.).max(150.))
-                    .min_scrolled_height((ctx.screen_rect().height() - 150.).clamp(150., 480.))
+                    .max_height((ctx.screen_rect().height() - 160.).max(150.))
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.;
                         if self.checks.finder.is_some() {
                             self.finder_view(ui, ctx);
                             return;
@@ -174,27 +210,19 @@ impl Studio {
                         if self.devices_ready {
                             self.check_rows(ui, ctx);
                         } else {
-                            ui.colored_label(ALERT, &self.error);
+                            ui.colored_label(ROSE_TEXT, &self.error);
                         }
-                        ui.add_space(6.);
+                        ui.add_space(4.);
                         let plan = self.devices.plan(&self.cfg);
                         ui.horizontal_wrapped(|ui| {
                             if ui
-                                .add_enabled(
-                                    self.devices_ready && !self.load_error,
-                                    Button::new(
-                                        bold(
-                                            l.t("자동 설정", "Auto setup", "自動設定", "自动设置"),
-                                            15.,
-                                        )
-                                        .color(Color32::WHITE),
+                                .add_enabled_ui(self.devices_ready && !self.load_error, |ui| {
+                                    primary(
+                                        ui,
+                                        l.t("자동 설정", "Auto setup", "自動設定", "自动设置"),
                                     )
-                                    .fill(PRIMARY_FILL)
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(9)
-                                    .min_size(vec2(110., 36.)),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
+                                })
+                                .inner
                                 .clicked()
                             {
                                 self.checks.note.clear();
@@ -211,16 +239,14 @@ impl Studio {
                                     self.checks.preview = Some(plan.clone());
                                 }
                             }
-                            if ui
-                                .button(l.t("다시 확인", "Recheck", "再確認", "重新检查"))
+                            if secondary(ui, l.t("다시 확인", "Recheck", "再確認", "重新检查"))
                                 .clicked()
                             {
                                 self.checks.preview = None;
                                 self.discover(ctx);
                             }
                             if self.checks.undo.is_some()
-                                && ui
-                                    .button(l.t("되돌리기", "Undo", "元に戻す", "撤销"))
+                                && secondary(ui, l.t("되돌리기", "Undo", "元に戻す", "撤销"))
                                     .clicked()
                             {
                                 self.checks.note = match self.undo_plan(ctx) {
@@ -239,67 +265,79 @@ impl Studio {
                             }
                         });
                         if let Some(plan) = self.checks.preview.clone() {
-                            ui.add_space(4.);
-                            ui.label(bold(
-                                l.t(
-                                    "적용할 변경",
-                                    "Changes to apply",
-                                    "適用する変更",
-                                    "即将应用的更改",
-                                ),
-                                16.,
-                            ));
-                            for (name, value) in [
-                                (l.input(), plan.mic.as_deref()),
-                                (l.output(), plan.out.as_deref()),
-                                ("VRChat VR / Desktop", plan.game_mic.as_deref()),
-                            ] {
-                                if let Some(value) = value {
-                                    ui.label(format!("{name}  →  {value}"));
-                                }
-                            }
-                            if plan.osc {
-                                ui.label(l.t(
-                                    "VRChat OSC 켜기",
-                                    "Enable VRChat OSC",
-                                    "VRChat OSC を有効にする",
-                                    "启用 VRChat OSC",
+                            group_card(ui, |ui| {
+                                ui.label(bold(
+                                    l.t(
+                                        "적용할 변경",
+                                        "Changes to apply",
+                                        "適用する変更",
+                                        "即将应用的更改",
+                                    ),
+                                    14.5,
                                 ));
-                            }
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .button(l.t(
-                                        "변경 적용",
-                                        "Apply changes",
-                                        "変更を適用",
-                                        "应用更改",
-                                    ))
-                                    .clicked()
-                                {
-                                    self.checks.note = match self.apply_plan(&plan, ctx) {
-                                        Ok(()) => l
-                                            .t(
-                                                "자동 설정을 적용했습니다.",
-                                                "Changes applied.",
-                                                "自動設定を適用しました。",
-                                                "已应用自动设置。",
-                                            )
-                                            .into(),
-                                        Err(e) => e.to_string(),
-                                    };
-                                    self.checks.preview = None;
-                                    self.discover(ctx);
+                                for (name, value) in [
+                                    (l.input(), plan.mic.as_deref()),
+                                    (l.output(), plan.out.as_deref()),
+                                    ("VRChat VR / Desktop", plan.game_mic.as_deref()),
+                                ] {
+                                    if let Some(value) = value {
+                                        ui.label(
+                                            RichText::new(format!("{name}  →  {value}"))
+                                                .size(13.)
+                                                .color(TEXT_SECONDARY),
+                                        );
+                                    }
                                 }
-                                if ui
-                                    .button(l.t("취소", "Cancel", "キャンセル", "取消"))
-                                    .clicked()
-                                {
-                                    self.checks.preview = None;
+                                if plan.osc {
+                                    ui.label(
+                                        RichText::new(l.t(
+                                            "VRChat OSC 켜기",
+                                            "Enable VRChat OSC",
+                                            "VRChat OSC を有効にする",
+                                            "启用 VRChat OSC",
+                                        ))
+                                        .size(13.)
+                                        .color(TEXT_SECONDARY),
+                                    );
                                 }
+                                ui.add_space(4.);
+                                ui.horizontal(|ui| {
+                                    if primary(
+                                        ui,
+                                        l.t("변경 적용", "Apply changes", "変更を適用", "应用更改"),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.checks.note = match self.apply_plan(&plan, ctx) {
+                                            Ok(()) => l
+                                                .t(
+                                                    "자동 설정을 적용했습니다.",
+                                                    "Changes applied.",
+                                                    "自動設定を適用しました。",
+                                                    "已应用自动设置。",
+                                                )
+                                                .into(),
+                                            Err(e) => e.to_string(),
+                                        };
+                                        self.checks.preview = None;
+                                        self.discover(ctx);
+                                    }
+                                    if secondary(ui, l.t("취소", "Cancel", "キャンセル", "取消"))
+                                        .clicked()
+                                    {
+                                        self.checks.preview = None;
+                                    }
+                                });
                             });
                         }
                         if !self.checks.note.is_empty() {
-                            ui.label(&self.checks.note);
+                            well(ui, |ui| {
+                                ui.label(
+                                    RichText::new(&self.checks.note)
+                                        .size(12.5)
+                                        .color(ACCENT_TEXT),
+                                );
+                            });
                         }
                     });
             });
@@ -333,13 +371,26 @@ impl Studio {
             .iter()
             .map(|&i| cfg.engine(i))
             .find(|p| cfg.key(p).is_empty());
-        let chatbox_review = cfg.translation_active(false)
-            && cfg.b("/review/enabled")
-            && self.cable().text_only(cfg)
-            && (cfg.s("/app/mode") == "vrchat" || cfg.b("/outbound/chatbox"));
-        let missing_kagi = (chatbox_review || active.iter().any(|&i| cfg.use_kagi(i)))
+        let text_only = self.cable().text_only(cfg);
+        let osc_active = (cfg.s("/app/mode") == "vrchat"
+            && (cfg.b("/outbound/chatbox") || text_only))
+            || cfg.b("/outbound/chatbox");
+        let chatbox_review =
+            cfg.translation_active(false) && cfg.b("/review/enabled") && osc_active;
+        let kagi_for_review = review_uses_kagi(cfg);
+        let missing_kagi = ((chatbox_review && kagi_for_review)
+            || active.iter().any(|&i| cfg.use_kagi(i)))
             && cfg.key("kagi").is_empty();
-        let missing = if missing_kagi { Some("kagi") } else { missing };
+        let missing_llm = ((chatbox_review && cfg.review_backend() == "llm")
+            || active.iter().any(|&i| cfg.use_llm(i)))
+            && !cfg.llm_ready();
+        let missing = if missing_kagi {
+            Some("kagi")
+        } else if missing_llm {
+            Some("llm")
+        } else {
+            missing
+        };
         add(
             l.t("엔진 API 키", "Engine API key", "API キー", "引擎密钥"),
             if !any_engine {
@@ -505,271 +556,99 @@ impl Studio {
         }
         items
     }
-    pub(super) fn checklist(&mut self, ui: &mut Ui, ctx: &Context) {
-        let l = self.lang;
-        let delay = Duration::from_secs(10);
-        if self.devices_rx.is_none()
-            && self
-                .checks
-                .last_scan
-                .is_none_or(|stamp| stamp.elapsed() >= delay)
-        {
-            self.discover(ctx);
-        }
-        ctx.request_repaint_after(delay);
-        let items = self.check_items();
-        let pending = !self.devices_ready;
-        let issue_count = items.iter().filter(|item| !item.ok).count();
-        let all_ok = !pending && issue_count == 0;
-        let accent = if pending {
-            MUTE
-        } else if all_ok {
-            GREEN
-        } else {
-            ALERT
-        };
-        Frame::new()
-            .fill(PAPER)
-            .stroke(Stroke::new(
-                1_f32,
-                if !pending && !all_ok { ALERT } else { LINE },
-            ))
-            .corner_radius(14)
-            .inner_margin(Margin::symmetric(16, 11))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    let (dot_r, _) = ui.allocate_exact_size(vec2(10., 16.), Sense::hover());
-                    ui.painter().circle_filled(dot_r.center(), 4., accent);
-                    ui.label(bold(
-                        if pending {
-                            l.t(
-                                "장치 상태 확인 중…",
-                                "Checking audio and VRChat…",
-                                "接続状態を確認中…",
-                                "正在检查连接状态…",
-                            )
-                        } else if all_ok {
-                            l.t(
-                                "연결 준비 완료",
-                                "All connections ready",
-                                "接続の準備が整っています",
-                                "所有连接已就绪",
-                            )
-                        } else {
-                            l.t(
-                                "확인 필요한 항목 있음",
-                                "Action needed before starting",
-                                "確認が必要な項目があります",
-                                "有需要确认的项目",
-                            )
-                        },
-                        14.5,
-                    ));
-                    if all_ok {
-                        badge(
-                            ui,
-                            l.t("정상", "Ready", "正常", "正常"),
-                            Color32::from_rgba_unmultiplied(48, 209, 88, 34),
-                            GREEN,
-                        );
-                    } else if !pending {
-                        badge(
-                            ui,
-                            &format!("{issue_count}"),
-                            Color32::from_rgba_unmultiplied(255, 159, 10, 40),
-                            ALERT,
-                        );
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .button(l.t("상세 체크", "Details", "詳細チェック", "详情检查"))
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            self.open_checks(ctx);
-                        }
-                        if ui
-                            .button(l.t("다시 확인", "Recheck", "再確認", "重新检查"))
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                            && self.devices_rx.is_none()
-                        {
-                            self.discover(ctx);
-                        }
-                        if !all_ok
-                            && ui
-                                .add_enabled(
-                                    self.devices_ready && !self.load_error,
-                                    Button::new(
-                                        bold(
-                                            l.t("자동 설정", "Auto setup", "自動設定", "自动设置"),
-                                            13.5,
-                                        )
-                                        .color(Color32::WHITE),
-                                    )
-                                    .fill(PRIMARY_FILL)
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(8),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                        {
-                            let plan = self.devices.plan(&self.cfg);
-                            self.open_checks(ctx);
-                            if !plan.empty() {
-                                self.checks.preview = Some(plan);
-                            } else {
-                                self.checks.note = l
-                                    .t(
-                                        "자동으로 바꿀 항목이 없습니다.",
-                                        "No automatic changes available.",
-                                        "自動で変更できる項目はありません。",
-                                        "没有可自动更改的项目。",
-                                    )
-                                    .into();
-                            }
-                        }
-                    });
-                });
-                if !all_ok {
-                    ui.add_space(6.);
-                    let cols = if ui.available_width() < 810. { 3 } else { 5 };
-                    for group in items.chunks(cols) {
-                        ui.columns(cols, |columns| {
-                            for (col, item) in columns.iter_mut().zip(group.iter()) {
-                                let state = if pending {
-                                    l.t("확인 중", "Checking", "確認中", "检查中")
-                                } else {
-                                    item.state
-                                };
-                                let color = if pending {
-                                    MUTE
-                                } else if item.ok {
-                                    GREEN
-                                } else {
-                                    ALERT
-                                };
-                                let response = col
-                                    .vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.;
-                                        ui.label(RichText::new(item.title).size(13.).color(MUTE));
-                                        ui.label(bold(state, 13.5).color(color));
-                                    })
-                                    .response;
-                                if col
-                                    .interact(
-                                        response.rect,
-                                        Id::new(("check-result", item.title)),
-                                        Sense::click(),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text(&item.detail)
-                                    .clicked()
-                                {
-                                    self.open_checks(ctx);
-                                }
-                            }
-                        });
-                    }
-                }
-            });
-    }
     fn check_rows(&mut self, ui: &mut Ui, ctx: &Context) {
         let l = self.lang;
         for check in self.check_items() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(bold(check.title, 15.5));
-                badge(
-                    ui,
-                    check.state,
-                    if check.ok {
-                        Color32::from_rgba_unmultiplied(48, 209, 88, 34)
-                    } else {
-                        Color32::from_rgba_unmultiplied(255, 159, 10, 40)
-                    },
-                    if check.ok { GREEN } else { ALERT },
-                );
-                if !check.detail.is_empty() {
-                    hint(ui, &check.detail);
-                }
-                match check.fix {
-                    Fix::Key if !check.ok => {
-                        if ui
-                            .link(l.t("키 설정", "Set up key", "キー設定", "设置密钥"))
-                            .clicked()
-                        {
-                            self.checks.close();
-                            self.setup_page(1);
-                        }
+            well(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(bold(check.title, 13.5));
+                    badge(
+                        ui,
+                        check.state,
+                        if check.ok { ACCENT_TINT } else { ROSE_BG },
+                        if check.ok { ACCENT_TEXT } else { ROSE_TEXT },
+                    );
+                    if !check.detail.is_empty() {
+                        hint(ui, &check.detail);
                     }
-                    Fix::Cable if self.cable() == Cable::Missing => {
-                        if ui
-                            .add_enabled(
-                                self.installer.is_none(),
-                                Button::new(l.t(
-                                    "VB-Cable 설치",
-                                    "Install VB-Cable",
-                                    "VB-Cable を導入",
-                                    "安装 VB-Cable",
-                                )),
-                            )
-                            .clicked()
-                        {
-                            self.install_driver(ctx);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| match check.fix {
+                        Fix::Key if !check.ok => {
+                            if ui
+                                .link(l.t("키 설정", "Set up key", "キー設定", "设置密钥"))
+                                .clicked()
+                            {
+                                let kagi_review_only = check.detail == "Kagi Translate"
+                                    && self.cfg.b("/review/enabled")
+                                    && !self.cfg.use_kagi(false)
+                                    && !self.cfg.use_kagi(true);
+                                self.checks.close();
+                                self.setup_page(if kagi_review_only {
+                                    TAB_REVIEW
+                                } else {
+                                    TAB_ENGINE
+                                });
+                            }
                         }
-                    }
-                    Fix::Mic => {
-                        if ui
-                            .link(l.t(
-                                "내 마이크 찾기",
-                                "Find my microphone",
-                                "マイクを探す",
-                                "查找麦克风",
-                            ))
-                            .clicked()
-                        {
-                            let inputs = self
-                                .devices
-                                .inputs
-                                .iter()
-                                .filter(|n| !virtual_device(n))
-                                .map(|n| {
-                                    (
-                                        n.clone(),
-                                        Capture::start(n.clone(), CaptureMode::Meter, ctx.clone()),
-                                        false,
+                        Fix::Cable if self.cable() == Cable::Missing => {
+                            if ui
+                                .add_enabled_ui(self.installer.is_none(), |ui| {
+                                    secondary(
+                                        ui,
+                                        l.t(
+                                            "VB-Cable 설치",
+                                            "Install VB-Cable",
+                                            "VB-Cable を導入",
+                                            "安装 VB-Cable",
+                                        ),
                                     )
                                 })
-                                .collect();
-                            self.checks.finder = Some(Finder {
-                                inputs,
-                                manual: None,
-                            });
+                                .inner
+                                .clicked()
+                            {
+                                self.install_driver(ctx);
+                            }
                         }
-                    }
-                    Fix::Output if !check.ok => {
-                        if ui
-                            .link(l.t("장치 선택", "Select device", "デバイスを選ぶ", "选择设备"))
-                            .clicked()
-                        {
-                            self.checks.close();
-                            self.setup_page(2);
+                        Fix::Mic => {
+                            if ui
+                                .link(l.t(
+                                    "내 마이크 찾기",
+                                    "Find my microphone",
+                                    "マイクを探す",
+                                    "查找麦克风",
+                                ))
+                                .clicked()
+                            {
+                                self.open_mic_finder(ctx);
+                            }
                         }
-                    }
-                    Fix::Sound => {
-                        ui.hyperlink_to(
-                            l.t(
-                                "소리 설정 열기",
-                                "Open sound settings",
-                                "サウンド設定",
-                                "声音设置",
-                            ),
-                            "ms-settings:sound",
-                        );
-                    }
-                    _ => {}
-                }
+                        Fix::Output if !check.ok => {
+                            if ui
+                                .link(l.t(
+                                    "장치 선택",
+                                    "Select device",
+                                    "デバイスを選ぶ",
+                                    "选择设备",
+                                ))
+                                .clicked()
+                            {
+                                self.checks.close();
+                                self.setup_page(TAB_AUDIO);
+                            }
+                        }
+                        Fix::Sound => {
+                            ui.hyperlink_to(
+                                l.t(
+                                    "소리 설정 열기",
+                                    "Open sound settings",
+                                    "サウンド設定",
+                                    "声音设置",
+                                ),
+                                "ms-settings:sound",
+                            );
+                        }
+                        _ => {}
+                    });
+                });
             });
         }
         if self.cfg.s("/app/mode") == "vrchat"
@@ -813,28 +692,30 @@ impl Studio {
             .map(|(n, _, _)| n.clone());
         let selected = finder.manual.clone().or(loudest);
         for (name, cap, failed) in &finder.inputs {
-            if ui
-                .add_enabled(
-                    !failed,
-                    RadioButton::new(selected.as_ref() == Some(name), name),
-                )
-                .clicked()
-            {
-                finder.manual = Some(name.clone());
-            }
-            if *failed {
-                hint(
-                    ui,
-                    l.t(
-                        "입력 장치를 열 수 없습니다.",
-                        "Could not open input.",
-                        "入力を開けません。",
-                        "无法打开输入设备。",
-                    ),
-                );
-            } else {
-                meter(ui, cap.progress().level, false);
-            }
+            well(ui, |ui| {
+                if ui
+                    .add_enabled(
+                        !failed,
+                        RadioButton::new(selected.as_ref() == Some(name), named(name)),
+                    )
+                    .clicked()
+                {
+                    finder.manual = Some(name.clone());
+                }
+                if *failed {
+                    hint(
+                        ui,
+                        l.t(
+                            "입력 장치를 열 수 없습니다.",
+                            "Could not open input.",
+                            "入力を開けません。",
+                            "无法打开输入设备。",
+                        ),
+                    );
+                } else {
+                    meter(ui, cap.progress().level, false);
+                }
+            });
         }
         if finder.inputs.is_empty() {
             ui.label(l.t(
@@ -847,23 +728,27 @@ impl Studio {
         let mut done = false;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(
-                    selected.is_some(),
-                    Button::new(l.t(
-                        "이 마이크 사용",
-                        "Use microphone",
-                        "このマイクを使う",
-                        "使用此麦克风",
-                    )),
-                )
+                .add_enabled_ui(selected.is_some(), |ui| {
+                    primary(
+                        ui,
+                        l.t(
+                            "이 마이크 사용",
+                            "Use microphone",
+                            "このマイクを使う",
+                            "使用此麦克风",
+                        ),
+                    )
+                })
+                .inner
                 .clicked()
             {
                 if let Some(name) = selected {
-                    self.change_lane(0, "/outbound/mic_device", name.into(), ctx);
+                    self.change_lane(0, "/outbound/mic_device", name.clone().into(), ctx);
+                    self.draft.data["outbound"]["mic_device"] = name.into();
                 }
                 done = true;
             }
-            if ui.button(l.t("돌아가기", "Back", "戻る", "返回")).clicked() {
+            if secondary(ui, l.t("돌아가기", "Back", "戻る", "返回")).clicked() {
                 done = true;
             }
         });

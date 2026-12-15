@@ -86,7 +86,7 @@ fn steamvr_repeated_wrist_and_caption_frames() -> Result<()> {
         "Missing highlight or caption change"
     );
     let menu = Menu::default();
-    let dash_layout = dashboard::layout(&menu, &view, Lang::Ko);
+    let dash_layout = dashboard::layout(&menu, &view, Lang::Ko, false);
     let dashboards = [
         painter.render(&dash_layout, None, None),
         painter.render(
