@@ -19,11 +19,6 @@ use std::{
 };
 use tokio::runtime::Runtime;
 
-const API_US: &str = "https://api.soniox.com/v1";
-const API_JP: &str = "https://api.jp.soniox.com/v1";
-fn api_url(region: &str) -> &'static str {
-    if region == "jp" { API_JP } else { API_US }
-}
 struct Voice {
     id: String,
     name: String,
@@ -245,13 +240,13 @@ pub struct Voices {
 impl Voices {
     fn run(&mut self, cmd: Command, rt: &Runtime, c: &Config, ctx: egui::Context) {
         let key = c.key("soniox");
-        let api = api_url(c.soniox_region());
+        let api = format!("https://{}/v1", c.soniox_host("api"));
         let model = c.s("/soniox/tts_model").to_owned();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.error.clear();
         rt.spawn(async move {
-            let _ = tx.send(perform(api, cmd, key, model).await);
+            let _ = tx.send(perform(&api, cmd, key, model).await);
             ctx.request_repaint();
         });
     }
@@ -877,7 +872,17 @@ mod tests {
     }
     #[test]
     fn soniox_voice_api_follows_region() {
-        assert_eq!(api_url("us"), "https://api.soniox.com/v1");
-        assert_eq!(api_url("jp"), "https://api.jp.soniox.com/v1");
+        let mut c = Config::default();
+        for (region, expected) in [
+            ("", "https://api.soniox.com/v1"),
+            ("us", "https://api.soniox.com/v1"),
+            ("eu", "https://api.eu.soniox.com/v1"),
+            ("jp", "https://api.jp.soniox.com/v1"),
+            ("in", "https://api.in.soniox.com/v1"),
+            ("moon", "https://api.soniox.com/v1"),
+        ] {
+            c.data["soniox"]["region"] = region.into();
+            assert_eq!(format!("https://{}/v1", c.soniox_host("api")), expected);
+        }
     }
 }

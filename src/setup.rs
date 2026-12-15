@@ -169,6 +169,7 @@ impl Cable {
     pub fn text_only(self, cfg: &crate::config::Config) -> bool {
         self != Self::Ready || cfg.b("/outbound/text_only")
     }
+    #[allow(dead_code)]
     pub fn voice_label(self, l: crate::labels::Lang) -> &'static str {
         if self == Self::Ready {
             l.t("번역 음성", "Translated voice", "翻訳音声", "翻译语音")

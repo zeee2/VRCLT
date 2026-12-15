@@ -4,7 +4,8 @@
 # Leave api_key empty to use the GEMINI_API_KEY environment variable instead.
 provider: gemini             # gemini | qwen | openai | soniox (BOTH pipelines)
 api_key: ""                  # Gemini API key (Google AI Studio)
-model: gemini-3.5-live-translate-preview
+model: gemini-4-live-translate   # or gemini-3.5-live-translate-preview (previous model)
+config_version: 1            # written by the app; marks which upgrades already ran
 
 qwen:                        # Alibaba Cloud Model Studio (DashScope) realtime
   api_key: ""                # empty -> DASHSCOPE_API_KEY env var; keys are region-bound!
@@ -32,10 +33,13 @@ openai:                      # OpenAI realtime translation (/v1/realtime/transla
                              # note: source_language is ignored - always auto-detected
 
 soniox:                      # Soniox streaming speech recognition + translation
-  region: us                 # us | jp; must match the API key's project region
+  region: us                 # us (or "") | eu | jp | in; must match the API key's project region
   api_key: ""                # empty -> SONIOX_API_KEY env var
   model: stt-rt-v6
   translation_backend: soniox # soniox | kagi; Soniox still handles STT/TTS
+  max_endpoint_delay_ms: 1200 # 300-3000; lower detects end-of-speech faster
+  quick_endpoints: false     # true = finalize sentences sooner (Soniox's low-latency endpoint
+                             # settings); long speech is split into more, shorter sentences
   tts_model: tts-rt-v2        # used only when translated voice is enabled
   voice: Daniel             # stock voice name, or a cloned voice ID (a UUID;
                              # Settings > Soniox voice > Clone voice creates one)

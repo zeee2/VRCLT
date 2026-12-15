@@ -7,6 +7,11 @@ use std::{
 };
 
 pub const ENGINES: [&str; 4] = ["gemini", "qwen", "openai", "soniox"];
+/// Selectable Gemini translation models, newest (the default) first.
+pub const GEMINI_MODELS: [(&str, &str); 2] = [
+    ("gemini-4-live-translate", "4 Live Translate"),
+    ("gemini-3.5-live-translate-preview", "3.5 Live Translate"),
+];
 pub const KAGI_MODELS: [&str; 3] = ["basic", "standard", "best"];
 
 #[derive(Clone)]
@@ -50,6 +55,7 @@ impl Config {
     }
     pub fn load(path: &Path) -> Result<Self> {
         let mut cfg = Self::default();
+        let current = cfg.data["config_version"].clone();
         let contents = match fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(cfg),
@@ -62,6 +68,7 @@ impl Config {
         if !saved.is_object() {
             bail!("Expected a YAML mapping");
         }
+        let version = saved["config_version"].as_u64().unwrap_or(0);
         for key in cfg.data.as_object().unwrap().keys() {
             if cfg.data[key].is_object() && saved.get(key).is_some_and(|v| !v.is_object()) {
                 bail!("Invalid settings section: {key}");
@@ -83,6 +90,12 @@ impl Config {
         if cfg.s("/soniox/model") == "stt-rt-v5" {
             cfg.data["soniox"]["model"] = "stt-rt-v6".into();
         }
+        // Settings saved before 2.2 always carry the old default model, so move them
+        // to the current one once. Choosing the older model afterwards is kept.
+        if version < 1 && cfg.s("/model") == GEMINI_MODELS[1].0 {
+            cfg.data["model"] = GEMINI_MODELS[0].0.into();
+        }
+        cfg.data["config_version"] = current;
         if let Some(lines) = cfg.data["outbound"]["glossary"].as_array() {
             let terms = lines
                 .iter()
@@ -180,12 +193,34 @@ impl Config {
     }
     pub fn soniox_region(&self) -> &str {
         match self.s("/soniox/region") {
+            "eu" => "eu",
             "jp" => "jp",
+            "in" => "in",
             _ => "us",
         }
     }
+    /// A Soniox host such as `stt-rt` in the region the key belongs to.
+    pub fn soniox_host(&self, service: &str) -> String {
+        match self.s("/soniox/region") {
+            region @ ("eu" | "jp" | "in") => format!("{service}.{region}.soniox.com"),
+            _ => format!("{service}.soniox.com"),
+        }
+    }
+    /// The selected Gemini model as shown to the user; an unlisted id is shown as is.
+    pub fn gemini_model(&self) -> &str {
+        let model = self.s("/model");
+        GEMINI_MODELS
+            .iter()
+            .find(|m| m.0 == model)
+            .map_or(model, |m| m.1)
+    }
     pub fn use_kagi(&self, inbound: bool) -> bool {
         self.engine(inbound) == "soniox" && self.s("/soniox/translation_backend") == "kagi"
+    }
+    pub fn soniox_max_endpoint_delay_ms(&self) -> u64 {
+        self.n("/soniox/max_endpoint_delay_ms", 1200.0)
+            .clamp(300.0, 3000.0)
+            .round() as u64
     }
     pub fn kagi_model(&self) -> &str {
         let model = self.s("/kagi/model");
@@ -252,6 +287,19 @@ mod tests {
         assert_eq!(cfg.s("/outbound/glossary"), "VR=브이알\n駅=역");
         cfg.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap().data["future"]["values"][1], 2);
+        // The model saved by earlier versions moves to the current one exactly once.
+        fs::write(&path, "model: gemini-3.5-live-translate-preview\n").unwrap();
+        let mut cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.s("/model"), "gemini-4-live-translate");
+        assert_eq!(cfg.gemini_model(), "4 Live Translate");
+        cfg.data["model"] = GEMINI_MODELS[1].0.into();
+        cfg.save(&path).unwrap();
+        assert_eq!(
+            Config::load(&path).unwrap().gemini_model(),
+            "3.5 Live Translate"
+        );
+        fs::write(&path, "model: models/custom\n").unwrap();
+        assert_eq!(Config::load(&path).unwrap().gemini_model(), "models/custom");
         fs::write(&path, "[").unwrap();
         assert!(Config::load(&path).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "[");

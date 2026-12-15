@@ -571,7 +571,7 @@ fn render(
             if view_changed {
                 if sub != 0 {
                     for lane in view.routes.iter().flatten() {
-                        lane.wake_vr_on_caption(&caption_thread);
+                        lane.wake_on_caption(&caption_thread);
                     }
                 }
                 let config_size = Size::configured(c);

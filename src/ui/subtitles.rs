@@ -307,14 +307,23 @@ impl DesktopOverlay {
                         editing: false,
                         window: None,
                     };
-                    let mut state: Preferences = match rx.recv() {
-                        Ok(p) => p,
+                    // A caption unparks this thread, so new text does not wait for the
+                    // next poll; the poll remains for window messages and expiring lines.
+                    let me = Arc::new(thread::current());
+                    let watch = |p: Preferences| {
+                        for lane in p.lanes.iter().flatten() {
+                            lane.wake_on_caption(&me);
+                        }
+                        p
+                    };
+                    let mut state = match rx.recv() {
+                        Ok(p) => watch(p),
                         Err(_) => return,
                     };
                     loop {
                         match rx.try_recv() {
                             Ok(p) => {
-                                state = p;
+                                state = watch(p);
                                 continue;
                             }
                             Err(mpsc::TryRecvError::Disconnected) => break,

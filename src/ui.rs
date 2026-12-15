@@ -1,6 +1,5 @@
 mod checkup;
 mod subtitles;
-mod updates;
 use crate::{
     audio,
     config::{Config, ENGINES},
@@ -185,8 +184,6 @@ pub struct Studio {
     load_error: bool,
     exiting: bool,
     about: bool,
-    updates: crate::update::Updater,
-    updates_open: bool,
     voice_help: bool,
     voices: crate::voices::Voices,
     held: bool,
@@ -333,8 +330,6 @@ impl Studio {
             error,
             exiting: false,
             about: false,
-            updates: Default::default(),
-            updates_open: false,
             voice_help: false,
             voices: Default::default(),
             held: false,
@@ -947,28 +942,6 @@ impl Studio {
                         .clicked()
                     {
                         self.setup_page(1);
-                    }
-                    let update_ready =
-                        matches!(self.updates.status, crate::update::Status::Ready(..));
-                    let update_label = match &self.updates.status {
-                        crate::update::Status::Ready(version, _) => format!("v{version}  ↑"),
-                        _ => l.t("업데이트", "Updates", "更新", "更新").to_owned(),
-                    };
-                    if ui
-                        .add(
-                            Button::new(
-                                RichText::new(update_label)
-                                    .size(12.5)
-                                    .color(if update_ready { SKY } else { MUTE }),
-                            )
-                            .fill(if update_ready { SOFT } else { PAPER })
-                            .stroke(Stroke::new(1_f32, if update_ready { BLUE } else { LINE }))
-                            .corner_radius(99),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.updates_open = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().interact_size.y = 32.;
@@ -2733,10 +2706,6 @@ fn check(ui: &mut Ui, c: &mut Config, path: &str, label: &str) {
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         apply_scripts(ctx, Scripts::of(&self.cfg, self.lang));
-        if !self.exiting {
-            self.updates
-                .tick(!self.load_error && self.cfg.b("/ui/auto_update"), ctx);
-        }
         let (ctrl, one, two, three, four, k) = ctx.input(|i| {
             (
                 i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift,
@@ -3035,7 +3004,6 @@ impl eframe::App for Studio {
                     });
             });
         self.checkup_dialog(ctx);
-        self.update_dialog(ctx);
         self.review_dialog(ctx);
         if self.voice_help {
             let l = self.lang;
@@ -3143,7 +3111,6 @@ impl eframe::App for Studio {
         self.vr.take();
         self.stop();
         self.history.close();
-        self.updates.install(false);
     }
 }
 

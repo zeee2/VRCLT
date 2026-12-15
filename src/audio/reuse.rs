@@ -29,6 +29,7 @@ pub enum Status {
     Fallback(String),
 }
 impl Status {
+    #[allow(dead_code)]
     pub fn description(&self, l: crate::labels::Lang) -> String {
         match self {
             Self::Idle => String::new(),
