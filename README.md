@@ -5,31 +5,54 @@
 
 [English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh.md)
 
-# VRCLT 2.1
+# VRCLT (Unofficial Fork)
 
-Live translation for VRChat and Discord on Windows. Speak into your microphone, read what other people say, and control both directions from a single native console.
+> [!CAUTION]
+> **This is NOT the official VRCLT.** This repository is a personal **unofficial fork** of [VRCLT/VRCLT](https://github.com/VRCLT/VRCLT).
+> - It contains experimental and modified features (Chatbox OCR, Kagi/LLM translation and pre-send review, redesigned desktop/VR UI, and local history) that are not part of official VRCLT.
+> - **Use at your own caution.** Screen capture/OCR, external LLM/translation APIs, and modified UI/behavior are provided as-is without official support. The built-in auto-updater has also been removed in this fork.
+> - If you want the official version, please visit [VRCLT/VRCLT](https://github.com/VRCLT/VRCLT).
 
-**[Download for Windows](https://github.com/VRCLT/VRCLT/releases/latest)** | [Release notes](docs/releases/v2.2.2.md) | [Guides](https://github.com/VRCLT/VRCLT/wiki)
+Live translation for VRChat and Discord on Windows, extended in this fork with **Chatbox OCR**, **Pre-send Chatbox Review**, **Kagi Translate**, and **Translation History**.
 
-![VRCLT 2.0](docs/images/native-console-en.png)
+[Fork Repository](https://github.com/zeee2/VRCLT) | [Upstream Official VRCLT](https://github.com/VRCLT/VRCLT) | [Release notes](docs/releases/v2.2.2.md)
+
+![VRCLT Desktop Console](docs/images/native-console-en.png)
 
 ## Quick start
 
-1. Close the previous version and run the Windows x64 EXE. The ZIP contains the same executable at `vrclt/vrclt.exe`. Both read your existing settings and keys from `%LOCALAPPDATA%\vrclt\config.yaml`.
-2. Open **Connections**, choose a translation engine and enter your provider API key. We recommend **Soniox** for speaker-labeled conversations and **Gemini 4 Live Translate** for its free tier. **Qwen** and **GPT (OpenAI Realtime)** are also available. Each provider sets its rates and limits.
-3. Select your microphone, the app to caption and the target languages. The **Setup checklist** shows the detected devices and opens **Auto setup**. Select **Start** to translate.
+1. Close any previous version and run `vrclt.exe` (or build from source below). Settings and API keys are stored in `%LOCALAPPDATA%\vrclt\config.yaml` (override with `VRCLT_CONFIG`).
+2. Open **Settings → Translation engine**, choose an engine and enter your provider API key. **Soniox** (with optional **Kagi** or **LLM** text translation), **Gemini 4 Live Translate**, **Qwen**, and **GPT (OpenAI Realtime)** are supported. Each provider sets its own rates and limits.
+3. Select your microphone, target application (`VRChat`, `Discord`, or custom app), and target languages. Click **Start** to begin translating.
 
 If Windows reports a missing VCRUNTIME or MSVCP DLL, install the [Microsoft Visual C++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
 ## Voice and text
 
-Text mode sends microphone translations to the VRChat chatbox through OSC. With VB-CABLE connected, your original microphone continues through the cable in text mode and while **Translate my voice** is off. Incoming captions and text mode work without VB-CABLE. For translated voice, select CABLE Input as the output and CABLE Output in the receiving app. The console can also play your translated voice through your headphones and adjust its volume.
+Text mode sends microphone translations to the VRChat chatbox through OSC. With VB-CABLE connected, your original microphone continues through the cable in text mode and while **My voice** translation is off. Incoming captions and text mode work without VB-CABLE. For translated voice, select `CABLE Input` as the output and `CABLE Output` in the receiving app.
+
+This fork also supports **Pre-send review** before sending to the VRChat chatbox (`Kagi` back-translation or `LLM` self-review with optional auto-send, synchronized across desktop and VR), plus local SQLite **History** (`%LOCALAPPDATA%\vrclt\translation-history.sqlite3`).
+
+## Chatbox OCR (Read other players' chatboxes)
+
+In VRChat mode, **Chatbox reader** captures the `VRChat.exe` window, reads other players' floating chatboxes, and displays translated `[Chatbox]` entries in the desktop console, desktop captions, and SteamVR HMD captions.
+
+- **Manual & Auto Scan**: Trigger an immediate scan from the console toolbar (**Scan**) or global hotkey (`Ctrl+Alt+C`), or enable automatic scanning (`1.0–10.0 s` interval).
+- **Three Recognition Modes** (`Settings → Chatbox reader`):
+  - **`yolox_ocr` (YOLOX-Nano + Windows OCR + LLM)**: Detects chatbox bubble regions locally using the bundled ONNX model (`assets/models/vrclt_chatbox_yolox_nano.onnx`), extracts text locally with Windows OCR, and cleans/translates it via LLM.
+  - **`vision` (Vision LLM)**: Sends captured screenshots to a multimodal Vision LLM to locate and translate floating chatboxes directly.
+  - **`ocr` (Windows OCR + LLM)**: Runs Windows OCR on the captured window and filters/translates via LLM without YOLOX cropping.
+- **Requirements**:
+  - `yolox_ocr` and `ocr` rely on **Windows OCR** — make sure the Windows language packs for the languages you want to recognize are installed.
+  - `vision` and LLM translation/cleanup require an API key for your configured `llm` provider (`Gemini`, `OpenAI`, or an `OpenAI-compatible` endpoint).
 
 ## Captions and SteamVR
 
-Show the original above a translation, change the font size or clear the conversation. The desktop caption window supports click-through. In SteamVR, look at your wrist to open the controls, grab a panel to move it, or drag a lower corner of the caption panel to resize it. Manage automatic startup under **SteamVR Settings → Startup / Shutdown → Choose Startup Overlay Apps**.
+Show the original above a translation, change the font size, or clear the conversation. The desktop caption window supports click-through. In SteamVR, look at your wrist to open the compact wrist controls, open the floating **VR Console** or **SteamVR Dashboard**, grab a panel with Grip to move it, or drag a lower corner with Trigger to resize it.
 
-![SteamVR](docs/images/native-steamvr-dashboard-en.png)
+| SteamVR Dashboard | Wrist Overlay |
+| --- | --- |
+| ![VRCLT SteamVR Dashboard](docs/images/native-steamvr-dashboard-en.png) | ![VRCLT Wrist Overlay](docs/images/native-wrist-en.png) |
 
 ## Audio options
 
@@ -37,7 +60,7 @@ For additional noise reduction, choose DeepFilterNet3 (CPU) or optional Nemotron
 
 ## Build
 
-Windows x64 builds use Rust stable MSVC, Visual Studio C++ tools, CMake and libclang.
+Windows x64 builds use Rust stable MSVC, Visual Studio C++ tools, CMake, and libclang.
 
 ```powershell
 ./scripts/build_native.ps1 -Test
