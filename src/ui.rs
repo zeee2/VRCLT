@@ -1299,6 +1299,11 @@ impl Studio {
             }
             let net = route.lane.issue.lock().clone();
             if !net.trim().is_empty() {
+                if self.cfg.engine(route.lane.inbound) == "soniox"
+                    && crate::provider::key_rejected(&net)
+                {
+                    return format!("{net}\n{}", self.lang.soniox_region_check());
+                }
                 return net;
             }
         }

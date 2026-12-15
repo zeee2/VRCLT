@@ -135,6 +135,15 @@ impl Lang {
             "系统默认",
         )
     }
+    /// Shown when Soniox refuses a key: the wrong region gets the same answer as a wrong key.
+    pub fn soniox_region_check(self) -> &'static str {
+        self.t(
+            "키가 맞다면 Soniox 지역이 키를 발급한 프로젝트와 같은지 확인하세요.",
+            "If the key is right, check that the Soniox region matches the project that issued it.",
+            "キーが正しい場合は、Soniox のリージョンがキーを発行したプロジェクトと同じか確認してください。",
+            "如果密钥无误，请确认 Soniox 区域与签发密钥的项目一致。",
+        )
+    }
 }
 pub fn engine_name(p: &str) -> &'static str {
     match p {

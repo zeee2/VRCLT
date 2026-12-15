@@ -638,6 +638,9 @@ impl Voices {
                         }
                         if !self.error.is_empty() {
                             ui.colored_label(theme::ROSE_TEXT, &self.error);
+                            if self.error.starts_with("Soniox 401") {
+                                theme::hint(ui, l.soniox_region_check());
+                            }
                         }
                     });
             });
