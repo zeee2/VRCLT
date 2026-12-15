@@ -1299,12 +1299,7 @@ impl Studio {
             }
             let net = route.lane.issue.lock().clone();
             if !net.trim().is_empty() {
-                if self.cfg.engine(route.lane.inbound) == "soniox"
-                    && crate::provider::key_rejected(&net)
-                {
-                    return format!("{net}\n{}", self.lang.soniox_region_check());
-                }
-                return net;
+                return format_lane_issue(self.cfg.engine(route.lane.inbound), &net, self.lang);
             }
         }
         if let Some(reader) = &self.chatbox_reader {
@@ -3586,7 +3581,8 @@ impl Studio {
                                         .size(12.)
                                         .color(TEXT_SECONDARY),
                                 );
-                                let mut region = self.draft.soniox_region().to_owned();
+                                let prev_region = self.draft.soniox_region().to_owned();
+                                let mut region = prev_region.clone();
                                 let rlabel = |r: &str| match r {
                                     "eu" => "Europe (eu)",
                                     "jp" => "Japan (jp)",
@@ -3605,7 +3601,9 @@ impl Studio {
                                             );
                                         }
                                     });
-                                self.draft.data["soniox"]["region"] = region.into();
+                                if region != prev_region {
+                                    self.draft.data["soniox"]["region"] = region.into();
+                                }
                             },
                         );
                     });
@@ -7444,6 +7442,18 @@ fn edit_multiline(ui: &mut Ui, cfg: &mut Config, path: &str, label: &str) {
     });
 }
 
+fn format_lane_issue(engine: &str, net: &str, lang: Lang) -> String {
+    if engine == "soniox"
+        && !net.starts_with("Kagi: ")
+        && !net.starts_with("LLM: ")
+        && crate::provider::key_rejected(net)
+    {
+        format!("{net}\n{}", lang.soniox_region_check())
+    } else {
+        net.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tray_tests {
     use super::*;
@@ -7505,5 +7515,24 @@ mod tray_tests {
         assert_eq!(Studio::search_tab_for_query("VAD"), TAB_CAPTIONS);
         assert_eq!(Studio::search_tab_for_query("VRChat"), TAB_APP);
         assert_eq!(Studio::search_tab_for_query("soniox"), TAB_ENGINE);
+    }
+
+    #[test]
+    fn soniox_region_hint_applies_only_to_soniox_key_rejection() {
+        let refused = "Soniox 401: Incorrect API key provided";
+        let with_hint = format_lane_issue("soniox", refused, Lang::En);
+        assert!(with_hint.starts_with(refused));
+        assert!(with_hint.contains(Lang::En.soniox_region_check()));
+
+        // Kagi/LLM failures under Soniox STT must not blame the Soniox region.
+        let kagi_err = "Kagi: HTTP 401 Unauthorized";
+        assert_eq!(format_lane_issue("soniox", kagi_err, Lang::En), kagi_err);
+        let llm_err = "LLM: HTTP 401 invalid api key";
+        assert_eq!(format_lane_issue("soniox", llm_err, Lang::En), llm_err);
+
+        // Non-Soniox engines and transient disconnects do not get the Soniox hint.
+        assert_eq!(format_lane_issue("gemini", refused, Lang::En), refused);
+        let net_err = "Connection reset without closing handshake";
+        assert_eq!(format_lane_issue("soniox", net_err, Lang::En), net_err);
     }
 }

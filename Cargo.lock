@@ -4596,7 +4596,6 @@ dependencies = [
  "reqwest",
  "rosc",
  "rusqlite",
- "semver",
  "serde_json",
  "serde_yaml_ng",
  "sha2",

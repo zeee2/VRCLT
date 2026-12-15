@@ -20,7 +20,6 @@ parking_lot = "0.12"
 raw-window-handle = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "multipart", "blocking"] }
 rosc = "0.11"
-semver = "1"
 serde_json = "1"
 serde_yaml_ng = "0.10"
 sha2 = "0.10.9"
