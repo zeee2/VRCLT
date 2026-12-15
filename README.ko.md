@@ -37,14 +37,14 @@ Windows에서 VCRUNTIME 또는 MSVCP DLL이 없다고 나오면 [Microsoft Visua
 
 VRChat 모드에서 **챗박스 번역**을 켜면 `VRChat.exe` 창을 캡처해 다른 플레이어의 챗박스 말풍선을 읽고 번역한 결과를 `[Chatbox]` 태그와 함께 데스크톱 콘솔, 데스크톱 자막, SteamVR HMD 자막에 표시합니다.
 
-- **수동 및 자동 스캔**: 콘솔 상단 **스캔** 버튼이나 전역 단축키(`Ctrl+Alt+C`)로 즉시 스캔하거나, 자동 감시(`1.0~10.0초` 간격)를 켤 수 있습니다.
+- **수동 및 자동 스캔**: `VRChat` 모드에서 **상대방 자막**과 **챗박스 번역**을 켜면 콘솔 상단 **스캔** 버튼과 자동 감시(`1.0~10.0초` 간격)를 사용할 수 있으며, 전역 단축키(`Ctrl+Alt+C`)로도 즉시 스캔할 수 있습니다.
 - **인식 방식 3가지** (**설정 → 챗박스 번역**):
-  - **`yolox_ocr` (YOLOX-Nano + Windows OCR + LLM)**: 내장된 ONNX 모델(`assets/models/vrclt_chatbox_yolox_nano.onnx`)로 로컬에서 챗박스 영역을 탐지한 뒤 Windows OCR로 글자를 추출하고 LLM으로 정리·번역합니다.
+  - **`yolox_ocr` (YOLOX-Nano + Windows OCR + LLM/Kagi)**: 내장된 ONNX 모델(`assets/models/vrclt_chatbox_yolox_nano.onnx`)로 로컬에서 챗박스 영역을 탐지한 뒤 Windows OCR로 글자를 추출하고 LLM으로 정리·번역합니다(LLM 키가 없으면 Kagi로 폴백).
   - **`vision` (Vision LLM)**: 캡처한 화면을 멀티모달 Vision LLM에 직접 전달해 챗박스 말풍선을 인식·번역합니다.
-  - **`ocr` (Windows OCR + LLM)**: YOLOX 탐지 없이 Windows OCR로 텍스트를 읽은 뒤 LLM으로 필터링·번역합니다.
+  - **`ocr` (Windows OCR + LLM/Kagi)**: YOLOX 탐지 없이 Windows OCR로 텍스트를 읽은 뒤 LLM으로 필터링·번역합니다(LLM 키가 없으면 Kagi로 폴백).
 - **사용 시 참고**:
   - `yolox_ocr` 및 `ocr` 모드는 **Windows OCR**을 사용하므로 인식할 언어의 Windows 언어 팩이 설치되어 있어야 합니다.
-  - `vision` 및 LLM 번역/정리에는 설정된 `llm` 제공자(`Gemini`, `OpenAI` 또는 `OpenAI 호환` 엔드포인트)의 API 키가 필요합니다.
+  - `vision` 모드에는 설정된 `llm` 제공자(`Gemini`, `OpenAI` 또는 `OpenAI 호환` 엔드포인트)의 API 키가 필요하며, `yolox_ocr` 및 `ocr` 모드는 `llm` API 키 또는 `kagi` API 키를 사용합니다.
 
 ## 자막과 SteamVR
 

@@ -37,14 +37,14 @@
 
 在 VRChat 模式下开启**聊天框翻译**后，程序会捕获 `VRChat.exe` 窗口画面，识别其他玩家头顶的聊天框文本，并以 `[Chatbox]` 标签显示在桌面控制台、桌面字幕和 SteamVR HMD 字幕中。
 
-- **手动与自动扫描**：可通过控制台工具栏**扫描**按钮或全局快捷键（`Ctrl+Alt+C`）立即扫描，也可开启自动监测（`1.0–10.0 秒`间隔）。
+- **手动与自动扫描**：在 `VRChat` 模式下开启**对方字幕**与**聊天框翻译**后，可使用控制台工具栏**扫描**按钮或自动监测（`1.0–10.0 秒`间隔），也可随时通过全局快捷键（`Ctrl+Alt+C`）立即扫描。
 - **三种识别模式**（**设置 → 聊天框翻译**）：
-  - **`yolox_ocr`（YOLOX-Nano + Windows OCR + LLM）**：使用内置 ONNX 模型（`assets/models/vrclt_chatbox_yolox_nano.onnx`）在本地检测聊天框区域，由 Windows OCR 本地识别文字，再通过 LLM 整理并翻译。
+  - **`yolox_ocr`（YOLOX-Nano + Windows OCR + LLM/Kagi）**：使用内置 ONNX 模型（`assets/models/vrclt_chatbox_yolox_nano.onnx`）在本地检测聊天框区域，由 Windows OCR 本地识别文字，再通过 LLM 整理并翻译（未配置 LLM 密钥时回退到 Kagi）。
   - **`vision`（Vision LLM）**：将捕获的画面直接发送给多模态 Vision LLM，直接识别并翻译聊天框内容。
-  - **`ocr`（Windows OCR + LLM）**：不经过 YOLOX 区域裁剪，直接使用 Windows OCR 读取文本并交由 LLM 过滤与翻译。
+  - **`ocr`（Windows OCR + LLM/Kagi）**：不经过 YOLOX 区域裁剪，直接使用 Windows OCR 读取文本并交由 LLM 过滤与翻译（未配置 LLM 密钥时回退到 Kagi）。
 - **使用说明**：
   - `yolox_ocr` 与 `ocr` 模式依赖 **Windows OCR**，请确保已在 Windows 中安装所需识别语言的语言包。
-  - `vision` 与 LLM 文本翻译/整理需要配置 `llm` 提供商（`Gemini`、`OpenAI` 或 `OpenAI 兼容`接口）的 API 密钥。
+  - `vision` 模式需要配置 `llm` 提供商（`Gemini`、`OpenAI` 或 `OpenAI 兼容`接口）的 API 密钥；`yolox_ocr` 与 `ocr` 模式可使用 `llm` 或 `kagi` 的 API 密钥。
 
 ## 字幕与 SteamVR
 

@@ -37,14 +37,14 @@ VCRUNTIME または MSVCP の DLL が見つからない場合は [Microsoft Visu
 
 VRChat モードで**チャット翻訳**を有効にすると、`VRChat.exe` のウィンドウをキャプチャして他プレイヤーのチャットボックスを読み取り、翻訳結果を `[Chatbox]` タグ付きでコンソール、デスクトップ字幕、SteamVR HMD 字幕に表示します。
 
-- **手動・自動スキャン**: コンソール上部の**スキャン**ボタンまたはグローバルホットキー（`Ctrl+Alt+C`）で即時スキャン、または自動監視（`1.0〜10.0 秒`間隔）を設定できます。
-- **3 つの認識方式**（**設定 → チャットボックス翻訳**）：
-  - **`yolox_ocr` (YOLOX-Nano + Windows OCR + LLM)**: 同梱の ONNX モデル（`assets/models/vrclt_chatbox_yolox_nano.onnx`）でローカルにチャットボックス領域を検出し、Windows OCR で文字認識した後、LLM で整形・翻訳します。
+- **手動・自動スキャン**: `VRChat` モードで**相手の字幕**と**チャット翻訳**をオンにすると、コンソール上部の**スキャン**ボタンや自動監視（`1.0〜10.0 秒`間隔）を利用でき、グローバルホットキー（`Ctrl+Alt+C`）でも即時スキャンできます。
+- **3 つの認識方式**（**設定 → チャット翻訳**）：
+  - **`yolox_ocr` (YOLOX-Nano + Windows OCR + LLM/Kagi)**: 同梱の ONNX モデル（`assets/models/vrclt_chatbox_yolox_nano.onnx`）でローカルにチャットボックス領域を検出し、Windows OCR で文字認識した後、LLM で整形・翻訳します（LLM キー未設定時は Kagi にフォールバック）。
   - **`vision` (Vision LLM)**: キャプチャした画面をマルチモーダル Vision LLM に直接渡してチャットボックスを認識・翻訳します。
-  - **`ocr` (Windows OCR + LLM)**: YOLOX による切り出しを行わず、Windows OCR で読み取ったテキストを LLM でフィルタリング・翻訳します。
+  - **`ocr` (Windows OCR + LLM/Kagi)**: YOLOX による切り出しを行わず、Windows OCR で読み取ったテキストを LLM でフィルタリング・翻訳します（LLM キー未設定時は Kagi にフォールバック）。
 - **必要な環境**:
   - `yolox_ocr` と `ocr` モードでは **Windows OCR** を使用するため、認識したい言語の Windows 言語パックがインストールされている必要があります。
-  - `vision` および LLM 翻訳・整形には、設定した `llm` プロバイダ（`Gemini`、`OpenAI`、または `OpenAI 互換`エンドポイント）の API キーが必要です。
+  - `vision` モードには設定した `llm` プロバイダ（`Gemini`、`OpenAI`、または `OpenAI 互換`エンドポイント）の API キーが必要で、`yolox_ocr`・`ocr` モードは `llm` または `kagi` の API キーを使用します。
 
 ## 字幕と SteamVR
 

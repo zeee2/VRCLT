@@ -22,7 +22,7 @@ Live translation for VRChat and Discord on Windows, extended in this fork with *
 ## Quick start
 
 1. Close any previous version and run `vrclt.exe` (or build from source below). Settings and API keys are stored in `%LOCALAPPDATA%\vrclt\config.yaml` (override with `VRCLT_CONFIG`).
-2. Open **Settings → Translation engine**, choose an engine and enter your provider API key. **Soniox** (with optional **Kagi** or **LLM** text translation), **Gemini 4 Live Translate**, **Qwen**, and **GPT (OpenAI Realtime)** are supported. Each provider sets its own rates and limits.
+2. Open **Settings → Engine**, choose an engine and enter your provider API key. **Soniox** (with optional **Kagi** or **LLM** text translation), **Gemini 4 Live Translate**, **Qwen**, and **GPT (OpenAI Realtime)** are supported. Each provider sets its own rates and limits.
 3. Select your microphone, target application (`VRChat`, `Discord`, or custom app), and target languages. Click **Start** to begin translating.
 
 If Windows reports a missing VCRUNTIME or MSVCP DLL, install the [Microsoft Visual C++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe).
@@ -37,14 +37,14 @@ This fork also supports **Pre-send review** before sending to the VRChat chatbox
 
 In VRChat mode, **Chatbox reader** captures the `VRChat.exe` window, reads other players' floating chatboxes, and displays translated `[Chatbox]` entries in the desktop console, desktop captions, and SteamVR HMD captions.
 
-- **Manual & Auto Scan**: Trigger an immediate scan from the console toolbar (**Scan**) or global hotkey (`Ctrl+Alt+C`), or enable automatic scanning (`1.0–10.0 s` interval).
-- **Three Recognition Modes** (`Settings → Chatbox reader`):
-  - **`yolox_ocr` (YOLOX-Nano + Windows OCR + LLM)**: Detects chatbox bubble regions locally using the bundled ONNX model (`assets/models/vrclt_chatbox_yolox_nano.onnx`), extracts text locally with Windows OCR, and cleans/translates it via LLM.
+- **Manual & Auto Scan**: Enable **Captions** + **Chatbox reader** in `VRChat` mode to use the console toolbar **Scan** button or automatic scanning (`1.0–10.0 s` interval), or press the global hotkey (`Ctrl+Alt+C`) anytime to trigger an immediate scan.
+- **Three Recognition Modes** (**Settings → Chatbox**):
+  - **`yolox_ocr` (YOLOX-Nano + Windows OCR + LLM/Kagi)**: Detects chatbox bubble regions locally using the bundled ONNX model (`assets/models/vrclt_chatbox_yolox_nano.onnx`), extracts text locally with Windows OCR, and cleans/translates it via LLM (or falls back to Kagi).
   - **`vision` (Vision LLM)**: Sends captured screenshots to a multimodal Vision LLM to locate and translate floating chatboxes directly.
-  - **`ocr` (Windows OCR + LLM)**: Runs Windows OCR on the captured window and filters/translates via LLM without YOLOX cropping.
+  - **`ocr` (Windows OCR + LLM/Kagi)**: Runs Windows OCR on the captured window and filters/translates via LLM (or falls back to Kagi) without YOLOX cropping.
 - **Requirements**:
   - `yolox_ocr` and `ocr` rely on **Windows OCR** — make sure the Windows language packs for the languages you want to recognize are installed.
-  - `vision` and LLM translation/cleanup require an API key for your configured `llm` provider (`Gemini`, `OpenAI`, or an `OpenAI-compatible` endpoint).
+  - `vision` requires an API key for your configured `llm` provider (`Gemini`, `OpenAI`, or an `OpenAI-compatible` endpoint). `yolox_ocr` and `ocr` use your `llm` provider key or fall back to your `kagi` API key.
 
 ## Captions and SteamVR
 
