@@ -26,7 +26,121 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
-use tray_icon::{MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{
+    MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+};
+
+const TRAY_OPEN: &str = "tray.open";
+const TRAY_SESSION: &str = "tray.session";
+const TRAY_TRANSLATE: &str = "tray.translate";
+const TRAY_SUBTITLES: &str = "tray.subtitles";
+const TRAY_HISTORY: &str = "tray.history";
+const TRAY_SETTINGS: &str = "tray.settings";
+const TRAY_QUIT: &str = "tray.quit";
+
+struct TrayMenu {
+    open: MenuItem,
+    session: MenuItem,
+    translate: CheckMenuItem,
+    subtitles: CheckMenuItem,
+    history: MenuItem,
+    settings: MenuItem,
+    quit: MenuItem,
+    last_state: Option<(Lang, bool, bool, bool)>,
+}
+
+impl TrayMenu {
+    fn open_label(l: Lang) -> &'static str {
+        l.t("VRCLT 열기", "Open VRCLT", "VRCLT を開く", "打开 VRCLT")
+    }
+    fn session_label(l: Lang, running: bool) -> &'static str {
+        if running {
+            l.t("통역 일시 중지", "Stop session", "通訳を停止", "停止翻译")
+        } else {
+            l.t("통역 시작", "Start session", "通訳を開始", "开始翻译")
+        }
+    }
+    fn translate_label(l: Lang) -> &'static str {
+        l.t(
+            "음성 번역 켜기",
+            "Speech translation",
+            "音声翻訳",
+            "语音翻译",
+        )
+    }
+    fn subtitles_label(l: Lang) -> &'static str {
+        l.t("자막 켜기", "Live captions", "ライブ字幕", "实时字幕")
+    }
+    fn history_label(l: Lang) -> &'static str {
+        l.t("번역 기록", "History", "履歴", "历史记录")
+    }
+    fn settings_label(l: Lang) -> &'static str {
+        l.t("설정", "Settings", "設定", "设置")
+    }
+    fn quit_label(l: Lang) -> &'static str {
+        l.t("종료", "Quit", "終了", "退出")
+    }
+    fn new(l: Lang, running: bool, translate_on: bool, subtitles_on: bool) -> Option<(Self, Menu)> {
+        let open = MenuItem::with_id(TRAY_OPEN, Self::open_label(l), true, None);
+        let sep1 = PredefinedMenuItem::separator();
+        let session = MenuItem::with_id(TRAY_SESSION, Self::session_label(l, running), true, None);
+        let translate = CheckMenuItem::with_id(
+            TRAY_TRANSLATE,
+            Self::translate_label(l),
+            true,
+            translate_on,
+            None,
+        );
+        let subtitles = CheckMenuItem::with_id(
+            TRAY_SUBTITLES,
+            Self::subtitles_label(l),
+            true,
+            subtitles_on,
+            None,
+        );
+        let sep2 = PredefinedMenuItem::separator();
+        let history = MenuItem::with_id(TRAY_HISTORY, Self::history_label(l), true, None);
+        let settings = MenuItem::with_id(TRAY_SETTINGS, Self::settings_label(l), true, None);
+        let sep3 = PredefinedMenuItem::separator();
+        let quit = MenuItem::with_id(TRAY_QUIT, Self::quit_label(l), true, None);
+        let menu = Menu::with_items(&[
+            &open, &sep1, &session, &translate, &subtitles, &sep2, &history, &settings, &sep3,
+            &quit,
+        ])
+        .ok()?;
+        Some((
+            Self {
+                open,
+                session,
+                translate,
+                subtitles,
+                history,
+                settings,
+                quit,
+                last_state: Some((l, running, translate_on, subtitles_on)),
+            },
+            menu,
+        ))
+    }
+    fn sync(&mut self, l: Lang, running: bool, translate_on: bool, subtitles_on: bool) {
+        let next = (l, running, translate_on, subtitles_on);
+        if self.last_state == Some(next) {
+            return;
+        }
+        self.open.set_text(Self::open_label(l));
+        self.session.set_text(Self::session_label(l, running));
+        self.translate.set_text(Self::translate_label(l));
+        self.translate.set_checked(translate_on);
+        self.subtitles.set_text(Self::subtitles_label(l));
+        self.subtitles.set_checked(subtitles_on);
+        self.history.set_text(Self::history_label(l));
+        self.settings.set_text(Self::settings_label(l));
+        self.quit.set_text(Self::quit_label(l));
+        self.last_state = Some(next);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Live,
@@ -38,6 +152,7 @@ pub struct Studio {
     draft: Config,
     path: PathBuf,
     page: Page,
+    last_setup_step: usize,
     lang: Lang,
     checks: checkup::Checkup,
     osc_health: Arc<std::sync::atomic::AtomicU8>,
@@ -76,6 +191,7 @@ pub struct Studio {
     voices: crate::voices::Voices,
     held: bool,
     tray: Option<TrayIcon>,
+    tray_menu: Option<TrayMenu>,
     overlay: subtitles::DesktopOverlay,
     vr: Option<crate::vr::Vr>,
     hotkeys: Option<crate::hotkeys::Hotkeys>,
@@ -114,29 +230,65 @@ impl Studio {
             !path.exists() || (!cfg.b("/meta/setup_done") && cfg.key(cfg.engine(false)).is_empty());
         let (tx, events) = mpsc::channel();
         let (notify, paint) = (tx.clone(), ctx.clone());
-        TrayIconEvent::set_event_handler(Some(move |e| {
-            if matches!(
-                e,
-                TrayIconEvent::Click {
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-            ) {
+        TrayIconEvent::set_event_handler(Some(move |e| match e {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
                 let _ = notify.send(Action::Show);
-                paint.send_viewport_cmd(ViewportCommand::Visible(true));
-                paint.send_viewport_cmd(ViewportCommand::Focus);
-                paint.request_repaint();
+                platform::show_console(&paint);
+            }
+            _ => {}
+        }));
+        let (menu_tx, menu_ctx) = (tx.clone(), ctx.clone());
+        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+            let action = match e.id.as_ref() {
+                TRAY_OPEN => Some((Action::Show, true)),
+                TRAY_SESSION => Some((Action::ToggleSession, false)),
+                TRAY_TRANSLATE => Some((Action::ToggleTranslation, false)),
+                TRAY_SUBTITLES => Some((Action::ToggleSubtitles, false)),
+                TRAY_HISTORY => Some((Action::OpenPage(1), true)),
+                TRAY_SETTINGS => Some((Action::OpenPage(2), true)),
+                TRAY_QUIT => Some((Action::Quit, false)),
+                _ => None,
+            };
+            if let Some((action, show)) = action {
+                let _ = menu_tx.send(action);
+                if show {
+                    platform::show_console(&menu_ctx);
+                } else {
+                    platform::wake_console(&menu_ctx);
+                }
             }
         }));
-        let tray = tray_icon::Icon::from_rgba(icon.rgba, icon.width, icon.height)
-            .ok()
-            .and_then(|icon| {
-                TrayIconBuilder::new()
-                    .with_icon(icon)
-                    .with_tooltip("VRCLT")
-                    .build()
+        let (tray_menu, tray) = match TrayMenu::new(
+            lang,
+            false,
+            cfg.translation_active(false),
+            cfg.translation_active(true),
+        ) {
+            Some((tray_menu, popup)) => {
+                let tray = tray_icon::Icon::from_rgba(icon.rgba, icon.width, icon.height)
                     .ok()
-            });
+                    .and_then(|icon| {
+                        TrayIconBuilder::new()
+                            .with_icon(icon)
+                            .with_tooltip("VRCLT")
+                            .with_menu_on_left_click(false)
+                            .with_menu(Box::new(popup))
+                            .build()
+                            .ok()
+                    });
+                let tray_menu = tray.is_some().then_some(tray_menu);
+                (tray_menu, tray)
+            }
+            None => (None, None),
+        };
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -148,6 +300,7 @@ impl Studio {
             cfg,
             path,
             page: Page::Live,
+            last_setup_step: 1,
             lang,
             checks: Default::default(),
             osc_health: Default::default(),
@@ -186,6 +339,7 @@ impl Studio {
             voices: Default::default(),
             held: false,
             tray,
+            tray_menu,
             overlay,
             vr: None,
             hotkeys: None,
@@ -230,7 +384,18 @@ impl Studio {
             self.flush_volume();
             self.draft = self.cfg.clone();
         }
+        self.last_setup_step = n;
         self.page = Page::Setup(n);
+    }
+    fn sync_tray(&mut self) {
+        if let Some(menu) = self.tray_menu.as_mut() {
+            menu.sync(
+                self.lang,
+                self.running,
+                self.cfg.translation_active(false),
+                self.cfg.translation_active(true),
+            );
+        }
     }
     fn apply_settings_search(&mut self) {
         let query = self.settings_search.trim().to_lowercase();
@@ -609,8 +774,10 @@ impl Studio {
         }
     }
     fn title(&mut self, ctx: &Context) {
+        let l = self.lang;
         TopBottomPanel::top("window-header")
-            .exact_height(49.)
+            .exact_height(54.)
+            .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(INK)
@@ -618,6 +785,8 @@ impl Studio {
             )
             .show(ctx, |ui| {
                 let full = ui.max_rect();
+                ui.painter()
+                    .hline(full.x_range(), full.bottom(), Stroke::new(1_f32, LINE));
                 let drag = ui.interact(full, Id::new("move-window"), Sense::click_and_drag());
                 if drag.double_clicked() {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(
@@ -627,46 +796,74 @@ impl Studio {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
                 ui.horizontal_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(29., 29.), Sense::hover());
-                    mark(ui.painter(), r.left_top(), 28.);
+                    let (r, _) = ui.allocate_exact_size(vec2(26., 26.), Sense::hover());
+                    mark(ui.painter(), r.left_top(), 25.);
                     if ui
-                        .add(Button::new(bold("VRCLT", 23.).color(TEXT)).frame(false))
+                        .add(Button::new(bold("VRCLT", 19.).color(TEXT)).frame(false))
+                        .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text("VRCLT / Licenses")
                         .clicked()
                     {
                         self.about = true;
                     }
-                    ui.separator();
-                    ui.label(
-                        RichText::new(self.lang.t(
-                            "통역 콘솔",
-                            "Translation console",
-                            "通訳コンソール",
-                            "翻译控制台",
-                        ))
-                        .color(MUTE)
-                        .size(15.),
+                    let (dot_r, _) = ui.allocate_exact_size(vec2(10., 16.), Sense::hover());
+                    ui.painter().circle_filled(
+                        dot_r.center(),
+                        4.,
+                        if self.running { GREEN } else { MUTE },
                     );
+                    ui.add_space(10.);
+                    let current_tab = match self.page {
+                        Page::Live => 0u8,
+                        Page::History => 1u8,
+                        Page::Setup(_) => 2u8,
+                    };
+                    let seg_w = (ui.available_width() - 120.).clamp(230., 340.);
+                    if let Some(tab) = segmented(
+                        ui,
+                        current_tab,
+                        &[
+                            (0u8, l.t("콘솔", "Console", "コンソール", "控制台")),
+                            (1u8, l.t("번역 기록", "History", "履歴", "记录")),
+                            (2u8, l.t("설정", "Settings", "設定", "设置")),
+                        ],
+                        seg_w,
+                    ) {
+                        self.error.clear();
+                        match tab {
+                            0 => self.page = Page::Live,
+                            1 => self.page = Page::History,
+                            _ => self.setup_page(self.last_setup_step),
+                        }
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                         for (id, label) in [
-                            (0, self.lang.t("닫기", "Close", "閉じる", "关闭")),
+                            (0, l.t("닫기", "Close", "閉じる", "关闭")),
                             (
                                 1,
-                                self.lang.t(
+                                l.t(
                                     "최대화 / 복원",
                                     "Maximize / restore",
                                     "最大化 / 復元",
                                     "最大化 / 还原",
                                 ),
                             ),
-                            (2, self.lang.t("최소화", "Minimize", "最小化", "最小化")),
+                            (2, l.t("최소화", "Minimize", "最小化", "最小化")),
                         ] {
                             let (r, response) =
-                                ui.allocate_exact_size(vec2(32., 29.), Sense::click());
+                                ui.allocate_exact_size(vec2(30., 28.), Sense::click());
                             let p = ui.painter();
                             if response.hovered() {
-                                p.rect_filled(r, 4, NAV);
+                                p.rect_filled(
+                                    r,
+                                    7,
+                                    if id == 0 {
+                                        Color32::from_rgb(168, 44, 42)
+                                    } else {
+                                        ELEVATED
+                                    },
+                                );
                             }
                             let c = r.center();
                             let stroke = Stroke::new(1.4_f32, TEXT);
@@ -678,7 +875,7 @@ impl Studio {
                                 1 => {
                                     p.rect_stroke(
                                         Rect::from_center_size(c, vec2(10., 9.)),
-                                        0,
+                                        1.5,
                                         stroke,
                                         StrokeKind::Inside,
                                     );
@@ -687,7 +884,11 @@ impl Studio {
                                     p.line_segment([c + vec2(-5., 2.), c + vec2(5., 2.)], stroke);
                                 }
                             }
-                            if response.on_hover_text(label).clicked() {
+                            if response
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(label)
+                                .clicked()
+                            {
                                 ctx.send_viewport_cmd(match id {
                                     0 => ViewportCommand::Close,
                                     1 => ViewportCommand::Maximized(!max),
@@ -702,9 +903,9 @@ impl Studio {
     fn footer(&mut self, ctx: &Context) {
         let l = self.lang;
         let height = if ctx.screen_rect().height() < 620. {
-            52.
+            46.
         } else {
-            64.
+            52.
         };
         TopBottomPanel::bottom("statusbar")
             .exact_height(height)
@@ -712,39 +913,76 @@ impl Studio {
             .frame(
                 Frame::new()
                     .fill(CANVAS)
-                    .inner_margin(Margin::symmetric(26, 0)),
+                    .inner_margin(Margin::symmetric(24, 0)),
             )
             .show(ctx, |ui| {
                 let row = ui.max_rect();
                 ui.painter()
                     .hline(row.x_range(), row.top(), Stroke::new(1_f32, LINE));
                 ui.horizontal_centered(|ui| {
-                    let color = if self.running { MINT } else { MUTE };
+                    let color = if self.running { GREEN } else { MUTE };
                     let (r, _) = ui.allocate_exact_size(vec2(9., 9.), Sense::hover());
                     ui.painter().circle_filled(r.center(), 3.5, color);
                     ui.label(
-                        RichText::new(if self.running {
-                            l.t("통역 실행 중", "Session running", "通訳中", "翻译中")
-                        } else {
-                            l.t("대기 중", "Standby", "待機中", "待机")
-                        })
-                        .color(color)
-                        .size(13.),
+                        bold(
+                            if self.running {
+                                l.t("통역 실행 중", "Session running", "通訳中", "翻译中")
+                            } else {
+                                l.t("대기 중", "Standby", "待機中", "待机")
+                            },
+                            13.,
+                        )
+                        .color(color),
                     );
+                    ui.add_space(6.);
+                    let active_engine = engine_name(self.cfg.engine(false));
+                    if ui
+                        .add(
+                            Button::new(RichText::new(active_engine).size(12.5).color(MUTE))
+                                .fill(PAPER)
+                                .stroke(Stroke::new(1_f32, LINE))
+                                .corner_radius(99),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.setup_page(1);
+                    }
+                    let update_ready =
+                        matches!(self.updates.status, crate::update::Status::Ready(..));
+                    let update_label = match &self.updates.status {
+                        crate::update::Status::Ready(version, _) => format!("v{version}  ↑"),
+                        _ => l.t("업데이트", "Updates", "更新", "更新").to_owned(),
+                    };
+                    if ui
+                        .add(
+                            Button::new(
+                                RichText::new(update_label)
+                                    .size(12.5)
+                                    .color(if update_ready { SKY } else { MUTE }),
+                            )
+                            .fill(if update_ready { SOFT } else { PAPER })
+                            .stroke(Stroke::new(1_f32, if update_ready { BLUE } else { LINE }))
+                            .corner_radius(99),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.updates_open = true;
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().interact_size.y = 36.;
-                        ui.spacing_mut().item_spacing.x = 14.;
-                        ui.spacing_mut().button_padding = vec2(12., 6.);
-                        let widgets = &mut ui.visuals_mut().widgets;
-                        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                        widgets.inactive.bg_stroke = Stroke::NONE;
-                        widgets.hovered.weak_bg_fill = NAV;
-                        widgets.open.weak_bg_fill = NAV;
+                        ui.spacing_mut().interact_size.y = 32.;
+                        ui.spacing_mut().item_spacing.x = 12.;
+                        ui.spacing_mut().button_padding = vec2(12., 5.);
                         if ui
                             .add(
-                                Button::new(l.t("종료", "Quit", "終了", "退出"))
-                                    .min_size(vec2(66., 36.))
-                                    .corner_radius(6),
+                                Button::new(
+                                    RichText::new(l.t("종료", "Quit", "終了", "退出")).color(MUTE),
+                                )
+                                .fill(PAPER)
+                                .stroke(Stroke::new(1_f32, LINE))
+                                .min_size(vec2(64., 32.))
+                                .corner_radius(8),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .clicked()
@@ -796,85 +1034,65 @@ impl Studio {
                                 "表示言語",
                                 "界面语言",
                             ));
-                        if ui
-                            .button(l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"))
-                            .clicked()
-                        {
-                            self.page = Page::History;
-                        }
-                        let label = match &self.updates.status {
-                            crate::update::Status::Ready(version, _) => format!("v{version}  ↑"),
-                            _ => l.t("업데이트", "Updates", "更新", "更新").to_owned(),
-                        };
-                        if ui.button(label).clicked() {
-                            self.updates_open = true;
-                        }
                     });
                 });
             });
     }
     fn setup_view(&mut self, ui: &mut Ui, n: usize, ctx: &Context) {
         let l = self.lang;
-        ui.horizontal(|ui| {
-            if ui
-                .button(l.t("← 콘솔", "← Console", "← コンソール", "← 控制台"))
-                .clicked()
-            {
-                self.page = Page::Live;
+        ui.horizontal_wrapped(|ui| {
+            let tab_w = ui.available_width().min(540.);
+            if let Some(step) = segmented(
+                ui,
+                n,
+                &[
+                    (0usize, l.step(0)),
+                    (1usize, l.step(1)),
+                    (2usize, l.step(2)),
+                ],
+                tab_w,
+            ) {
+                self.setup_page(step);
                 self.error.clear();
             }
-            ui.separator();
-            for i in 0..3 {
-                if ui.selectable_label(i == n, l.step(i)).clicked() {
-                    self.page = Page::Setup(i);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let search_id = Id::new("settings-search");
+                if self.focus_settings_search {
+                    ui.memory_mut(|m| m.request_focus(search_id));
+                    self.focus_settings_search = false;
                 }
-            }
-            if ui
-                .selectable_label(
-                    false,
-                    l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"),
-                )
-                .clicked()
-            {
-                self.page = Page::History;
-            }
-        });
-        ui.add_space(8.);
-        let search_id = Id::new("settings-search");
-        if self.focus_settings_search {
-            ui.memory_mut(|m| m.request_focus(search_id));
-            self.focus_settings_search = false;
-        }
-        ui.horizontal(|ui| {
-            let response = ui.add(
-                TextEdit::singleline(&mut self.settings_search)
-                    .id(search_id)
-                    .hint_text(l.t(
-                        "설정 검색 (예: Kagi, 마이크, VRChat)",
-                        "Search settings (e.g. Kagi, microphone, VRChat)",
-                        "設定検索（例: Kagi、マイク、VRChat）",
-                        "搜索设置（例如 Kagi、麦克风、VRChat）",
-                    )),
-            );
-            if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                self.apply_settings_search();
-            }
-            if ui.button(l.t("검색", "Search", "検索", "搜索")).clicked() {
-                self.apply_settings_search();
-            }
+                if ui.button(l.t("검색", "Search", "検索", "搜索")).clicked() {
+                    self.apply_settings_search();
+                }
+                let response = ui.add(
+                    TextEdit::singleline(&mut self.settings_search)
+                        .id(search_id)
+                        .desired_width(220.)
+                        .margin(Margin::symmetric(10, 6))
+                        .hint_text(l.t(
+                            "설정 검색 (Ctrl+K)",
+                            "Search settings (Ctrl+K)",
+                            "設定検索 (Ctrl+K)",
+                            "搜索设置 (Ctrl+K)",
+                        )),
+                );
+                if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    self.apply_settings_search();
+                }
+            });
         });
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             self.settings_search.clear();
         }
-        ui.add_space(4.);
-        ui.label(bold(l.step(n), 25.));
-        ui.add_space(4.);
+        ui.add_space(6.);
+        section_header(ui, l.step(n));
+        ui.add_space(2.);
         match n {
             0 => self.profile_form(ui),
             1 => self.engine_form(ui),
             _ => self.audio_form(ui, ctx),
         }
-        ui.add_space(10.);
+        ui.add_space(12.);
         ui.horizontal(|ui| {
             if primary(
                 ui,
@@ -896,6 +1114,7 @@ impl Studio {
             if !self.running
                 && ui
                     .button(l.t("설정만 저장", "Save settings", "設定のみ保存", "仅保存设置"))
+                    .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 && self.save(self.draft.clone())
             {
@@ -914,6 +1133,7 @@ impl Studio {
                 "使用所选应用的音频生成对方字幕。",
             ),
         );
+        ui.add_space(4.);
         for (key, name, desc) in [
             (
                 "vrchat",
@@ -951,24 +1171,28 @@ impl Studio {
             }
         }
         if self.draft.s("/app/mode") == "custom" {
-            edit(
-                ui,
-                &mut self.draft,
-                "/inbound/process",
-                l.t(
-                    "실행 파일 이름",
-                    "Executable name",
-                    "実行ファイル名",
-                    "可执行文件名",
-                ),
-                false,
-            );
-            self.draft.data["app"]["profiles"]["custom"]["process"] =
-                self.draft.data["inbound"]["process"].clone();
+            group_card(ui, |ui| {
+                edit(
+                    ui,
+                    &mut self.draft,
+                    "/inbound/process",
+                    l.t(
+                        "실행 파일 이름",
+                        "Executable name",
+                        "実行ファイル名",
+                        "可执行文件名",
+                    ),
+                    false,
+                );
+                self.draft.data["app"]["profiles"]["custom"]["process"] =
+                    self.draft.data["inbound"]["process"].clone();
+            });
         }
-        ui.add_space(5.);
-        ui.horizontal(|ui| {
+        ui.add_space(6.);
+        section_header(ui, l.t("통역 방향", "Directions", "翻訳方向", "翻译方向"));
+        group_card(ui, |ui| {
             check(ui, &mut self.draft, "/outbound/enabled", l.out());
+            ui.separator();
             check(ui, &mut self.draft, "/inbound/enabled", l.incoming());
         });
     }
@@ -1563,68 +1787,90 @@ impl Studio {
     }
     fn dashboard(&mut self, ui: &mut Ui, ctx: &Context) {
         let l = self.lang;
-        ui.horizontal(|ui| {
-            ui.label(bold(
-                l.t("대화 앱", "Application", "通話アプリ", "通话应用"),
-                16.,
-            ));
-            let mode = self.cfg.s("/app/mode").to_owned();
-            for (key, name) in [
-                ("vrchat", "VRChat"),
-                ("discord", "Discord"),
-                ("custom", l.t("다른 앱", "Custom", "その他", "其他")),
-            ] {
-                if ui.selectable_label(mode == key, name).clicked() && mode != key {
-                    if key == "custom" {
-                        self.setup_page(0);
-                        self.draft.profile(key);
-                    } else {
-                        let mut c = self.cfg.clone();
-                        c.profile(key);
-                        if self.save_session_settings(c) {
-                            if self.running {
-                                self.start(ctx);
-                            } else {
-                                self.start_vr(ctx);
+        group_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(bold(
+                    l.t("대화 앱", "Application", "通話アプリ", "通话应用"),
+                    14.5,
+                ));
+                let mode = self.cfg.s("/app/mode").to_owned();
+                let current_mode = match mode.as_str() {
+                    "vrchat" => 0u8,
+                    "discord" => 1u8,
+                    _ => 2u8,
+                };
+                if let Some(picked) = segmented(
+                    ui,
+                    current_mode,
+                    &[
+                        (0u8, "VRChat"),
+                        (1u8, "Discord"),
+                        (2u8, l.t("다른 앱", "Custom", "その他", "其他")),
+                    ],
+                    280.,
+                ) {
+                    let key = match picked {
+                        0 => "vrchat",
+                        1 => "discord",
+                        _ => "custom",
+                    };
+                    if mode != key {
+                        if key == "custom" {
+                            self.setup_page(0);
+                            self.draft.profile(key);
+                        } else {
+                            let mut c = self.cfg.clone();
+                            c.profile(key);
+                            if self.save_session_settings(c) {
+                                if self.running {
+                                    self.start(ctx);
+                                } else {
+                                    self.start_vr(ctx);
+                                }
                             }
                         }
                     }
                 }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.running {
-                    if ui
-                        .button(l.t("통역 중지", "Stop session", "通訳を停止", "停止翻译"))
-                        .clicked()
-                    {
-                        self.stop();
-                        self.start_vr(ctx);
-                    }
-                } else if primary(ui, l.start()).clicked() {
-                    self.start(ctx);
+                let engine = engine_name(self.cfg.engine(false));
+                if ui
+                    .add(
+                        Button::new(RichText::new(engine).size(13.).color(SKY))
+                            .fill(SOFT)
+                            .stroke(Stroke::new(1_f32, BLUE))
+                            .corner_radius(99),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.setup_page(1);
                 }
                 if ui
                     .button(l.t("연결 설정", "Connections", "接続設定", "连接设置"))
+                    .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
                     self.setup_page(2);
                 }
-                if ui
-                    .button(l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"))
-                    .clicked()
-                {
-                    self.page = Page::History;
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.running {
+                        if secondary_danger(
+                            ui,
+                            l.t("통역 중지", "Stop session", "通訳を停止", "停止翻译"),
+                        )
+                        .clicked()
+                        {
+                            self.stop();
+                            self.start_vr(ctx);
+                        }
+                    } else if primary(ui, l.start()).clicked() {
+                        self.start(ctx);
+                    }
+                });
             });
         });
+        ui.add_space(6.);
         self.checklist(ui, ctx);
-        ui.label(bold(l.step(1), 16.));
-        if let Some(p) = engines(ui, self.cfg.engine(false), l) {
-            self.setup_page(1);
-            self.draft.data["provider"] = p.into();
-            self.error.clear();
-        }
-        ui.add_space(5.);
+        ui.add_space(6.);
         ui.columns(2, |cols| {
             let mut panels: [_; 2] = std::array::from_fn(|i| card_frame().begin(&mut cols[i]));
             for (i, panel) in panels.iter_mut().enumerate() {
@@ -1653,45 +1899,39 @@ impl Studio {
             }
         });
         if self.overlay.editing {
+            ui.add_space(6.);
             self.overlay.geometry_controls(ui, l);
         }
-        ui.add_space(9.);
+        ui.add_space(10.);
         let mut console_font = self.cfg.n("/ui/caption_font_size", 17.).clamp(12., 48.) as u32;
         let mut overlay_font = self.cfg.n("/overlay/font_size", 27.).clamp(18., 72.) as u32;
         let mut show_source = self.cfg.b("/overlay/show_source");
         ui.horizontal_wrapped(|ui| {
             ui.label(bold(
                 l.t("대화 자막", "Conversation", "会話字幕", "对话字幕"),
-                22.,
+                19.,
             ));
             if self.cfg.speaker_ids(self.cfg.engine(true)) {
-                ui.label(
-                    RichText::new(l.t(
-                        "화자 분리 켜짐",
-                        "Speaker separation on",
-                        "話者分離オン",
-                        "说话人分离已开启",
-                    ))
-                    .size(13.)
-                    .color(MINT),
-                )
-                .on_hover_text(l.t(
-                    "화자 번호는 현재 연결에서 구분한 목소리입니다.",
-                    "Speaker numbers identify voices in this connection.",
-                    "話者番号は現在の接続内の声を区別します。",
-                    "说话人编号只在当前连接中区分声音。",
-                ));
+                let speaker_label =
+                    l.t("화자 분리", "Speaker separation", "話者分離", "说话人分离");
+                badge(
+                    ui,
+                    speaker_label,
+                    Color32::from_rgba_unmultiplied(48, 209, 88, 34),
+                    GREEN,
+                );
             }
-            ui.checkbox(
-                &mut show_source,
-                l.t("원문 표시", "Show original", "原文を表示", "显示原文"),
-            )
-            .on_hover_text(l.t(
-                "원문을 번역문 위에 표시합니다.",
-                "Show the original above the translation.",
-                "訳文の上に原文を表示します。",
-                "在译文上方显示原文。",
-            ));
+            let src_label = l.t("원문 표시", "Show original", "原文を表示", "显示原文");
+            if switch(ui, show_source, BLUE, src_label).clicked() {
+                show_source = !show_source;
+            }
+            ui.label(RichText::new(src_label).size(13.5).color(MUTE))
+                .on_hover_text(l.t(
+                    "원문을 번역문 위에 표시합니다.",
+                    "Show the original above the translation.",
+                    "訳文の上に原文を表示します。",
+                    "在译文上方显示原文。",
+                ));
             subtitles::font_picker(
                 ui,
                 "console-font",
@@ -1711,20 +1951,23 @@ impl Studio {
                 &mut overlay_font,
                 18..=72,
             );
-            if ui
-                .button(l.t(
-                    "대화 지우기",
-                    "Clear conversation",
-                    "会話を消去",
-                    "清空对话",
-                ))
-                .clicked()
-            {
-                self.conversation_cleared_at = Some(Instant::now());
-                for past in &mut self.past_captions {
-                    past.clear();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button(l.t(
+                        "대화 지우기",
+                        "Clear conversation",
+                        "会話を消去",
+                        "清空对话",
+                    ))
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.conversation_cleared_at = Some(Instant::now());
+                    for past in &mut self.past_captions {
+                        past.clear();
+                    }
                 }
-            }
+            });
         });
         let display_changed = show_source != self.cfg.b("/overlay/show_source")
             || overlay_font != self.cfg.n("/overlay/font_size", 27.).clamp(18., 72.) as u32;
@@ -1788,37 +2031,12 @@ impl Studio {
         let direction = if inbound { "inbound" } else { "outbound" };
         let on = self.cfg.data[direction]["enabled"] == true && self.cfg.b(path);
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(3., 21.), Sense::hover());
-            ui.painter()
-                .rect_filled(r, 2, if inbound { MINT } else { SKY });
-            ui.label(bold(name, 22.));
+            let tint = if inbound { GREEN } else { SKY };
+            let (r, _) = ui.allocate_exact_size(vec2(10., 18.), Sense::hover());
+            ui.painter().circle_filled(r.center(), 4.5, tint);
+            ui.label(bold(name, 19.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (r, response) = ui.allocate_exact_size(vec2(44., 25.), Sense::click());
-                let tint = if inbound { MINT } else { SKY };
-                ui.painter()
-                    .rect_filled(r, 13, if on { tint } else { LINE });
-                ui.painter().circle_filled(
-                    pos2(
-                        if on {
-                            r.right() - 12.5
-                        } else {
-                            r.left() + 12.5
-                        },
-                        r.center().y,
-                    ),
-                    8.5,
-                    if on { INK } else { MUTE },
-                );
-                response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, name));
-                if response.has_focus() {
-                    ui.painter().rect_stroke(
-                        r.expand(2.),
-                        14,
-                        Stroke::new(1_f32, SKY),
-                        StrokeKind::Outside,
-                    );
-                }
-                if response.on_hover_text(name).clicked() {
+                if switch(ui, on, tint, name).on_hover_text(name).clicked() {
                     let mut c = self.cfg.clone();
                     c.data[direction]["enabled"] = true.into();
                     *c.data.pointer_mut(path).unwrap() = (!on).into();
@@ -1895,9 +2113,12 @@ impl Studio {
         }
         let mut filter_on = self.cfg.b(Config::speech_filter_path(inbound));
         ui.horizontal_wrapped(|ui| {
-            if ui.checkbox(&mut filter_on, l.speech_filter()).changed() {
+            let tint = if inbound { GREEN } else { BLUE };
+            if switch(ui, filter_on, tint, l.speech_filter()).clicked() {
+                filter_on = !filter_on;
                 self.toggle_filter_option(inbound, false);
             }
+            ui.label(RichText::new(l.speech_filter()).size(14.).color(TEXT));
             let mut gpu = self.cfg.b(Config::nemotron_path(inbound));
             if filter_model_choice(ui, (inbound, "live"), &mut gpu, filter_on, l) {
                 self.toggle_filter_option(inbound, true);
@@ -1924,24 +2145,21 @@ impl Studio {
         if inbound {
             ui.horizontal_wrapped(|ui| {
                 let mut enabled = self.cfg.b("/ui/desktop_subtitles");
-                if ui
-                    .checkbox(
-                        &mut enabled,
-                        l.t(
-                            "클릭 통과 오버레이",
-                            "Click-through overlay",
-                            "クリック透過字幕",
-                            "点击穿透字幕",
-                        ),
-                    )
-                    .changed()
-                {
+                let ov_label = l.t(
+                    "클릭 통과 오버레이",
+                    "Click-through overlay",
+                    "クリック透過字幕",
+                    "点击穿透字幕",
+                );
+                if switch(ui, enabled, GREEN, ov_label).clicked() {
+                    enabled = !enabled;
                     let mut next = self.cfg.clone();
                     next.data["ui"]["desktop_subtitles"] = enabled.into();
                     if self.save(next) && !enabled {
                         self.overlay.finish_edit();
                     }
                 }
+                ui.label(RichText::new(ov_label).size(14.).color(TEXT));
                 if self.cfg.b("/ui/desktop_subtitles") {
                     let label = if self.overlay.editing {
                         l.t("조정 완료", "Done", "調整完了", "完成调整")
@@ -2018,29 +2236,6 @@ impl Studio {
 
     fn history_view(&mut self, ui: &mut Ui) {
         let l = self.lang;
-        ui.horizontal(|ui| {
-            if ui
-                .button(l.t("← 콘솔", "← Console", "← コンソール", "← 控制台"))
-                .clicked()
-            {
-                self.page = Page::Live;
-            }
-            ui.separator();
-            ui.label(bold(
-                l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"),
-                24.,
-            ));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button(l.t("새로 고침", "Refresh", "更新", "刷新"))
-                    .clicked()
-                {
-                    self.history_days.clear();
-                    self.history_lines.clear();
-                    self.refresh_history(false);
-                }
-            });
-        });
         if self.history_lines.is_empty() {
             self.refresh_history(false);
         }
@@ -2052,37 +2247,56 @@ impl Studio {
         }
         let mut changed = false;
         let mut selected = self.history_day.clone();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(l.t("날짜", "Date", "日付", "日期")).color(MUTE));
-            ComboBox::from_id_salt("history-day")
-                .width(170.)
-                .selected_text(if selected.is_empty() {
-                    l.t("기록 없음", "No entries", "履歴なし", "无记录")
-                } else {
-                    &selected
-                })
-                .show_ui(ui, |ui| {
-                    for day in &self.history_days {
-                        ui.selectable_value(&mut selected, day.clone(), day);
+        group_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(bold(
+                    l.t("번역 기록", "Translation history", "翻訳履歴", "翻译记录"),
+                    19.,
+                ));
+                ui.add_space(6.);
+                ui.label(RichText::new(l.t("날짜", "Date", "日付", "日期")).color(MUTE));
+                ComboBox::from_id_salt("history-day")
+                    .width(170.)
+                    .selected_text(if selected.is_empty() {
+                        l.t("기록 없음", "No entries", "履歴なし", "无记录")
+                    } else {
+                        &selected
+                    })
+                    .show_ui(ui, |ui| {
+                        for day in &self.history_days {
+                            ui.selectable_value(&mut selected, day.clone(), day);
+                        }
+                    });
+                if selected != self.history_day {
+                    self.history_day = selected;
+                    self.history_lines.clear();
+                    changed = true;
+                }
+                if self.history_more
+                    && ui
+                        .button(l.t(
+                            "이전 기록 더 보기",
+                            "Load older",
+                            "以前の履歴を読む",
+                            "加载更早记录",
+                        ))
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                {
+                    self.refresh_history(true);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .button(l.t("새로 고침", "Refresh", "更新", "刷新"))
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.history_days.clear();
+                        self.history_lines.clear();
+                        self.refresh_history(false);
                     }
                 });
-            if selected != self.history_day {
-                self.history_day = selected;
-                self.history_lines.clear();
-                changed = true;
-            }
-            if self.history_more
-                && ui
-                    .button(l.t(
-                        "이전 기록 더 보기",
-                        "Load older",
-                        "以前の履歴を読む",
-                        "加载更早记录",
-                    ))
-                    .clicked()
-            {
-                self.refresh_history(true);
-            }
+            });
         });
         if changed {
             self.refresh_history(false);
@@ -2103,9 +2317,10 @@ impl Studio {
         }
         ui.add_space(8.);
         Frame::new()
-            .fill(PAPER)
-            .corner_radius(8)
-            .inner_margin(Margin::symmetric(12, 10))
+            .fill(INK)
+            .stroke(Stroke::new(1_f32, LINE))
+            .corner_radius(14)
+            .inner_margin(Margin::symmetric(16, 14))
             .show(ui, |ui| {
                 ScrollArea::vertical()
                     .id_salt("translation-history")
@@ -2126,16 +2341,17 @@ impl Studio {
                         for line in &self.history_lines {
                             let outbound = line.direction == "outbound";
                             let full = ui.available_width();
-                            let bubble = 620_f32.min((full - 40.).max(240.));
+                            let bubble = 600_f32.min((full - 44.).max(240.));
                             let direction = if outbound {
                                 l.t("내 말", "My voice", "自分の音声", "我的语音")
                             } else {
                                 l.t("상대방", "Incoming", "相手", "对方")
                             };
                             let frame = Frame::new()
-                                .fill(if outbound { NAV } else { SOFT })
-                                .corner_radius(6)
-                                .inner_margin(Margin::symmetric(12, 8));
+                                .fill(if outbound { SOFT } else { PAPER })
+                                .stroke(Stroke::new(1_f32, if outbound { BLUE } else { LINE }))
+                                .corner_radius(14)
+                                .inner_margin(Margin::symmetric(14, 10));
                             ui.horizontal(|ui| {
                                 if outbound {
                                     ui.add_space((full - bubble - 24.).max(0.));
@@ -2145,12 +2361,11 @@ impl Studio {
                                     ui.vertical(|ui| {
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                RichText::new(format!(
-                                                    "{} · {}",
-                                                    line.clock, direction
-                                                ))
-                                                .size(12.)
-                                                .color(if outbound { SKY } else { MINT }),
+                                                bold(
+                                                    &format!("{} · {}", line.clock, direction),
+                                                    12.,
+                                                )
+                                                .color(if outbound { SKY } else { GREEN }),
                                             );
                                             if !line.speaker.is_empty() {
                                                 ui.label(
@@ -2173,7 +2388,10 @@ impl Studio {
                                             );
                                         }
                                         ui.add(
-                                            Label::new(named(&line.translated).size(16.)).wrap(),
+                                            Label::new(
+                                                named(&line.translated).size(15.5).color(TEXT),
+                                            )
+                                            .wrap(),
                                         );
                                     });
                                 });
@@ -2194,7 +2412,7 @@ impl Studio {
         // A pending chatbox message must be visible even when the console was
         // hidden to the tray. Closing the window still leaves the five-second
         // timeout in charge of rejecting it.
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        platform::ensure_console_visible(ctx);
         let l = self.lang;
         let mut decision = None;
         Window::new(l.t(
@@ -2206,17 +2424,24 @@ impl Studio {
         .id(Id::new(("chatbox-review", prompt.id.clone())))
         .collapsible(false)
         .resizable(false)
+        .frame(
+            Frame::new()
+                .fill(PAPER)
+                .stroke(Stroke::new(1_f32, LINE))
+                .corner_radius(14)
+                .inner_margin(20),
+        )
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.set_max_width(460.);
-            ui.label(
-                RichText::new(l.t(
+            ui.set_max_width(470.);
+            hint(
+                ui,
+                l.t(
                     "전송할 번역을 확인하세요.",
                     "Check the translation before sending.",
                     "送信する翻訳を確認してください。",
                     "发送前请检查翻译。",
-                ))
-                .color(MUTE),
+                ),
             );
             ui.add_space(6.);
             for (label, value, color) in [
@@ -2228,66 +2453,77 @@ impl Studio {
                 (
                     l.t("보낼 번역", "Outgoing", "送信する訳文", "发送译文"),
                     prompt.translated.as_str(),
-                    TEXT,
+                    SKY,
                 ),
             ] {
-                ui.label(RichText::new(label).size(12.).color(color));
-                ui.label(named(value).size(17.));
-                ui.add_space(6.);
+                group_card(ui, |ui| {
+                    ui.label(bold(label, 12.).color(color));
+                    ui.add_space(2.);
+                    ui.label(named(value).size(16.).color(TEXT));
+                });
+                ui.add_space(4.);
             }
-            ui.label(
-                RichText::new(l.t("역번역", "Back-translation", "逆翻訳", "回译"))
-                    .size(12.)
-                    .color(MUTE),
-            );
-            if !prompt.error.is_empty() {
-                let message = match prompt.error.as_str() {
-                    "review_missing_original" => l.t(
-                        "원문이 없어 전송할 수 없습니다.",
-                        "There is no original text, so this cannot be sent.",
-                        "原文がないため送信できません。",
-                        "没有原文，无法发送。",
-                    ),
-                    "err_kagi_api_key_empty" => l.t(
-                        "Kagi API 키가 필요합니다.",
-                        "A Kagi API key is required.",
-                        "Kagi API キーが必要です。",
-                        "需要 Kagi API 密钥。",
-                    ),
-                    _ => l.t(
-                        "역번역에 실패했습니다. 전송할 수 없습니다.",
-                        "Back-translation failed. This cannot be sent.",
-                        "逆翻訳に失敗しました。送信できません。",
-                        "回译失败，无法发送。",
-                    ),
-                };
-                ui.colored_label(ALERT, message);
-            } else if prompt.reverse.trim().is_empty() {
+            group_card(ui, |ui| {
                 ui.label(
-                    RichText::new(l.t(
-                        "역번역 준비 중…",
-                        "Preparing back-translation…",
-                        "逆翻訳を準備中…",
-                        "正在准备回译…",
-                    ))
-                    .color(MUTE),
+                    bold(l.t("역번역", "Back-translation", "逆翻訳", "回译"), 12.).color(MUTE),
                 );
-            } else {
-                ui.label(named(&prompt.reverse).size(16.).color(MINT));
-            }
+                ui.add_space(2.);
+                if !prompt.error.is_empty() {
+                    let message = match prompt.error.as_str() {
+                        "review_missing_original" => l.t(
+                            "원문이 없어 전송할 수 없습니다.",
+                            "There is no original text, so this cannot be sent.",
+                            "原文がないため送信できません。",
+                            "没有原文，无法发送。",
+                        ),
+                        "err_kagi_api_key_empty" => l.t(
+                            "Kagi API 키가 필요합니다.",
+                            "A Kagi API key is required.",
+                            "Kagi API キーが必要です。",
+                            "需要 Kagi API 密钥。",
+                        ),
+                        _ => l.t(
+                            "역번역에 실패했습니다. 전송할 수 없습니다.",
+                            "Back-translation failed. This cannot be sent.",
+                            "逆翻訳に失敗しました。送信できません。",
+                            "回译失败，无法发送。",
+                        ),
+                    };
+                    ui.colored_label(ALERT, message);
+                } else if prompt.reverse.trim().is_empty() {
+                    hint(
+                        ui,
+                        l.t(
+                            "역번역 준비 중…",
+                            "Preparing back-translation…",
+                            "逆翻訳を準備中…",
+                            "正在准备回译…",
+                        ),
+                    );
+                } else {
+                    ui.label(named(&prompt.reverse).size(16.).color(GREEN));
+                }
+            });
             ui.add_space(10.);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add_enabled(
                             prompt.can_send(),
-                            Button::new(l.t("승인", "Approve", "承認", "批准")),
+                            Button::new(
+                                bold(l.t("승인", "Approve", "承認", "批准"), 14.5)
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(PRIMARY_FILL)
+                            .stroke(Stroke::NONE)
+                            .min_size(vec2(104., 34.))
+                            .corner_radius(9),
                         )
                         .clicked()
                     {
                         decision = Some(true);
                     }
-                    if ui.button(l.t("거절", "Reject", "拒否", "拒绝")).clicked() {
+                    if secondary_danger(ui, l.t("거절", "Reject", "拒否", "拒绝")).clicked() {
                         decision = Some(false);
                     }
                 });
@@ -2418,29 +2654,35 @@ fn send_mode_control(ui: &mut Ui, l: Lang, cable: Cable, cfg: &Config) -> Option
     let mut choice = None;
     ui.horizontal_wrapped(|ui| {
         hint(ui, l.t("보내는 방식", "Send as", "送信方法", "发送方式"));
-        let label = RichText::new(cable.voice_label(l));
-        let mut voice = ui.selectable_label(
-            !text,
-            if cable == Cable::Ready {
-                label
-            } else {
-                label.weak()
-            },
-        );
-        if cable != Cable::Ready {
-            voice = voice.on_hover_text(cable.guidance(l));
-        }
-        if voice.clicked() {
-            choice = Some(false);
-        }
-        if ui
-            .selectable_label(
+        if cable == Cable::Ready {
+            choice = segmented(
+                ui,
                 text,
-                l.t("텍스트 모드", "Text only", "テキストモード", "文本模式"),
-            )
-            .clicked()
-        {
-            choice = Some(true);
+                &[
+                    (false, cable.voice_label(l)),
+                    (
+                        true,
+                        l.t("텍스트 모드", "Text only", "テキストモード", "文本模式"),
+                    ),
+                ],
+                220.,
+            );
+        } else {
+            let voice = ui
+                .selectable_label(false, RichText::new(cable.voice_label(l)).weak())
+                .on_hover_text(cable.guidance(l));
+            if voice.clicked() {
+                choice = Some(false);
+            }
+            if ui
+                .selectable_label(
+                    text,
+                    l.t("텍스트 모드", "Text only", "テキストモード", "文本模式"),
+                )
+                .clicked()
+            {
+                choice = Some(true);
+            }
         }
     });
     choice
@@ -2477,7 +2719,12 @@ fn filter_model_choice(
 }
 fn check(ui: &mut Ui, c: &mut Config, path: &str, label: &str) {
     let mut b = c.b(path);
-    if ui.checkbox(&mut b, label).changed() {
+    let mut clicked = false;
+    setting_row(ui, label, |ui| {
+        clicked = switch(ui, b, BLUE, label).clicked();
+    });
+    if clicked {
+        b = !b;
         if let Some(v) = c.data.pointer_mut(path) {
             *v = b.into();
         }
@@ -2546,14 +2793,32 @@ impl eframe::App for Studio {
                 Action::SpeechFilter(inbound) => self.toggle_filter_option(inbound, false),
                 Action::StartSession => {
                     if Self::validate(&self.cfg, self.lang, self.cable()).is_err() {
-                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        platform::show_console(ctx);
                     }
                     self.start(ctx);
                 }
-                Action::Show => {
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                Action::Show => platform::show_console(ctx),
+                Action::ToggleSession => {
+                    if self.running {
+                        self.stop();
+                    } else {
+                        if Self::validate(&self.cfg, self.lang, self.cable()).is_err() {
+                            platform::show_console(ctx);
+                        }
+                        self.start(ctx);
+                    }
+                }
+                Action::OpenPage(target) => {
+                    match target {
+                        0 => self.page = Page::Live,
+                        1 => self.page = Page::History,
+                        _ => self.setup_page(1),
+                    }
+                    platform::show_console(ctx);
+                }
+                Action::Quit => {
+                    self.exiting = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
                 Action::Hold(v) => {
                     if self.held != v {
@@ -2737,6 +3002,7 @@ impl eframe::App for Studio {
                 ctx.request_repaint_after(delay);
             }
         }
+        self.sync_tray();
         self.title(ctx);
         self.footer(ctx);
         CentralPanel::default()
@@ -2927,4 +3193,27 @@ fn voice_controls(
                 monitor.as_str()
             });
     });
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::*;
+
+    #[test]
+    fn tray_menu_syncs_labels_and_checked_state() {
+        let (mut menu, _popup) = TrayMenu::new(Lang::Ko, false, true, false).expect("tray menu");
+        assert_eq!(menu.open.text(), "VRCLT 열기");
+        assert_eq!(menu.session.text(), "통역 시작");
+        assert!(menu.translate.is_checked());
+        assert!(!menu.subtitles.is_checked());
+
+        menu.sync(Lang::En, true, false, true);
+        assert_eq!(menu.open.text(), "Open VRCLT");
+        assert_eq!(menu.session.text(), "Stop session");
+        assert!(!menu.translate.is_checked());
+        assert!(menu.subtitles.is_checked());
+        assert_eq!(menu.history.text(), "History");
+        assert_eq!(menu.settings.text(), "Settings");
+        assert_eq!(menu.quit.text(), "Quit");
+    }
 }

@@ -1,9 +1,15 @@
-use std::{collections::HashSet, iter, mem, ptr};
+use std::{
+    collections::HashSet,
+    iter, mem, ptr,
+    sync::atomic::{AtomicIsize, Ordering},
+};
 use windows_sys::Win32::{
     Foundation::*,
     System::{Diagnostics::ToolHelp::*, Threading::CreateMutexW},
     UI::WindowsAndMessaging::*,
 };
+
+static CONSOLE_HWND: AtomicIsize = AtomicIsize::new(0);
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(iter::once(0)).collect()
@@ -14,22 +20,69 @@ fn console_window_id() -> eframe::egui::Id {
 pub fn register_console(cc: &eframe::CreationContext<'_>) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if let Ok(RawWindowHandle::Win32(handle)) = cc.window_handle().map(|w| w.as_raw()) {
+        let hwnd = handle.hwnd.get();
+        CONSOLE_HWND.store(hwnd, Ordering::Relaxed);
         cc.egui_ctx
-            .data_mut(|d| d.insert_temp(console_window_id(), handle.hwnd.get()));
+            .data_mut(|d| d.insert_temp(console_window_id(), hwnd));
     }
+}
+fn console_hwnd(ctx: &eframe::egui::Context) -> Option<HWND> {
+    let raw = match CONSOLE_HWND.load(Ordering::Relaxed) {
+        0 => ctx.data(|d| d.get_temp::<isize>(console_window_id()))?,
+        raw => raw,
+    };
+    (raw != 0).then_some(raw as HWND)
 }
 pub fn wake_console(ctx: &eframe::egui::Context) {
     ctx.request_repaint();
     // Winit defers normal redraw requests for a hidden window. Pump the queued VR
     // action on the console's thread without making the window visible or active.
-    if let Some(raw) = ctx.data(|d| d.get_temp::<isize>(console_window_id())) {
-        let hwnd = raw as HWND;
+    if let Some(hwnd) = console_hwnd(ctx) {
         unsafe {
             if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
                 PostMessageW(hwnd, WM_PAINT, 0, 0);
             }
         }
     }
+}
+pub fn show_console(ctx: &eframe::egui::Context) {
+    if let Some(hwnd) = console_hwnd(ctx) {
+        unsafe {
+            ShowWindow(
+                hwnd,
+                if IsIconic(hwnd) != 0 {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                },
+            );
+            SetForegroundWindow(hwnd);
+            PostMessageW(hwnd, WM_PAINT, 0, 0);
+        }
+    }
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+    ctx.request_repaint();
+}
+pub fn ensure_console_visible(ctx: &eframe::egui::Context) {
+    if let Some(hwnd) = console_hwnd(ctx) {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                ShowWindow(
+                    hwnd,
+                    if IsIconic(hwnd) != 0 {
+                        SW_RESTORE
+                    } else {
+                        SW_SHOW
+                    },
+                );
+                PostMessageW(hwnd, WM_PAINT, 0, 0);
+            }
+        }
+    }
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+    ctx.request_repaint();
 }
 pub fn console_size() -> [f32; 2] {
     let area = primary_work_area();
@@ -120,7 +173,14 @@ pub fn single_instance(name: &str, focus_existing: bool) -> std::io::Result<Opti
         if duplicate {
             let hwnd = FindWindowW(ptr::null(), wide("VRCLT").as_ptr());
             if focus_existing && !hwnd.is_null() {
-                ShowWindow(hwnd, SW_RESTORE);
+                ShowWindow(
+                    hwnd,
+                    if IsIconic(hwnd) != 0 {
+                        SW_RESTORE
+                    } else {
+                        SW_SHOW
+                    },
+                );
                 SetForegroundWindow(hwnd);
             }
             return Ok(None);

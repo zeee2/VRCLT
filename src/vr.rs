@@ -354,7 +354,27 @@ fn draw_handles(rgba: &mut [u8], height: usize) {
                 || (line < reach && line % (9 * CAPTION_DENSITY) < 3 * CAPTION_DENSITY)
             {
                 let i = (y * W + x) * 4;
-                rgba[i..i + 4].copy_from_slice(&[130, 206, 255, 245]);
+                rgba[i..i + 4].copy_from_slice(&[100, 210, 255, 245]);
+            }
+        }
+    }
+}
+fn finish_glass_overlay(rgba: &mut [u8], width: usize, height: usize, editing: bool) {
+    let radius = (16 * CAPTION_DENSITY) as f32;
+    for y in 0..height {
+        for x in 0..width {
+            let dx = x.min(width - 1 - x) as f32 + 0.5;
+            let dy = y.min(height - 1 - y) as f32 + 0.5;
+            let corner = (radius - dx).max(0.).hypot((radius - dy).max(0.));
+            let i = (y * width + x) * 4;
+            if corner > radius {
+                rgba[i..i + 4].fill(0);
+            } else if !editing && (dx < 1.5 || dy < 1.5 || corner > radius - 1.5) && rgba[i + 3] > 0
+            {
+                let a = 0.16_f32;
+                for c in &mut rgba[i..i + 3] {
+                    *c = (*c as f32 * (1. - a) + 255. * a).round() as u8;
+                }
             }
         }
     }
@@ -499,7 +519,7 @@ fn render(
         let mut last_history_gesture: Option<f32> = None;
         let mut last_history_seq: u64 = 0;
         let caption_thread = Arc::new(thread::current());
-        let background = eframe::egui::Color32::from_rgba_unmultiplied(10, 10, 12, 185);
+        let background = eframe::egui::Color32::from_rgba_unmultiplied(18, 20, 26, 192);
         let background_rgba = background.to_srgba_unmultiplied();
         let mut tracking = WristTracking::default();
         let mut fade = WristFade::default();
@@ -735,6 +755,8 @@ fn render(
                         }
                         if editing {
                             draw_handles(&mut img, height);
+                        } else {
+                            finish_glass_overlay(&mut img, W, height, false);
                         }
                         textures.upload(sub, &img, W as u32, height as u32)?;
                     }
@@ -832,6 +854,7 @@ fn render(
                         for (dst, &pixel) in img.chunks_exact_mut(4).zip(&buffer) {
                             dst.copy_from_slice(&caption_rgba(pixel, background, background_rgba));
                         }
+                        finish_glass_overlay(&mut img, width, height, false);
                         textures.upload(review_panel, &img, width as u32, height as u32)?;
                         if !review_visible {
                             check(ov.ShowOverlay.unwrap()(review_panel))?;

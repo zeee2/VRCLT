@@ -310,12 +310,12 @@ fn dashboard_controls_hit_the_drawn_target_and_dispatch_on_release() {
         Some(Action::ToggleSubtitles)
     ));
     assert!(live.target_pixel(592., 154.).is_none());
-    let (nav_x, nav_y) = (85., dashboard::HEIGHT as f32 - 238.);
+    let (nav_x, nav_y) = (85., dashboard::HEIGHT as f32 - 197.);
     let (mic_x, mic_y) = (419., dashboard::HEIGHT as f32 - 324.);
     pointer.down(&live, nav_x, nav_y);
     assert!(pointer.up(&live, mic_x, mic_y).is_none()); // Two separate buttons open the mic page.
     assert!(live.hit(f32::NAN, y).is_none());
-    let (x, y) = pos(85., 179.);
+    let (x, y) = pos(85., 154.);
     let nav = live.hit(x, y).unwrap().clone();
     menu.press(nav, &v, true);
     assert_eq!(menu.dashboard, Screen::Captions);
@@ -408,6 +408,9 @@ fn dashboard_targets_fit_each_page_and_language() {
                 inbound: false,
                 page: 1,
             },
+            Screen::History,
+            Screen::Engines { inbound: false },
+            Screen::Engines { inbound: true },
         ] {
             menu.dashboard = screen;
             let layout = dashboard::layout(&menu, &v, lang);

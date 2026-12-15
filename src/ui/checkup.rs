@@ -125,7 +125,7 @@ impl Studio {
                 Frame::new()
                     .fill(PAPER)
                     .inner_margin(22)
-                    .corner_radius(12)
+                    .corner_radius(14)
                     .stroke(Stroke::new(1_f32, LINE)),
             )
             .show(ctx, |ui| {
@@ -142,12 +142,13 @@ impl Studio {
                         } else {
                             l.t("설정 체크", "Setup check", "設定チェック", "设置检查")
                         },
-                        24.,
+                        22.,
                     ));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         close = ui.button(l.t("닫기", "Close", "閉じる", "关闭")).clicked();
                     });
                 });
+                ui.add_space(4.);
                 ui.separator();
                 ScrollArea::vertical()
                     .id_salt("check-body")
@@ -175,7 +176,7 @@ impl Studio {
                         } else {
                             ui.colored_label(ALERT, &self.error);
                         }
-                        ui.separator();
+                        ui.add_space(6.);
                         let plan = self.devices.plan(&self.cfg);
                         ui.horizontal_wrapped(|ui| {
                             if ui
@@ -184,13 +185,16 @@ impl Studio {
                                     Button::new(
                                         bold(
                                             l.t("자동 설정", "Auto setup", "自動設定", "自动设置"),
-                                            16.,
+                                            15.,
                                         )
-                                        .color(INK),
+                                        .color(Color32::WHITE),
                                     )
-                                    .fill(SKY)
-                                    .min_size(vec2(104., 36.)),
+                                    .fill(PRIMARY_FILL)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(9)
+                                    .min_size(vec2(110., 36.)),
                                 )
+                                .on_hover_cursor(CursorIcon::PointingHand)
                                 .clicked()
                             {
                                 self.checks.note.clear();
@@ -513,41 +517,103 @@ impl Studio {
             self.discover(ctx);
         }
         ctx.request_repaint_after(delay);
+        let items = self.check_items();
+        let pending = !self.devices_ready;
+        let issue_count = items.iter().filter(|item| !item.ok).count();
+        let all_ok = !pending && issue_count == 0;
+        let accent = if pending {
+            MUTE
+        } else if all_ok {
+            GREEN
+        } else {
+            ALERT
+        };
         Frame::new()
-            .fill(INK)
-            .corner_radius(8)
-            .inner_margin(Margin::symmetric(14, 9))
+            .fill(PAPER)
+            .stroke(Stroke::new(
+                1_f32,
+                if !pending && !all_ok { ALERT } else { LINE },
+            ))
+            .corner_radius(14)
+            .inner_margin(Margin::symmetric(16, 11))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let (dot_r, _) = ui.allocate_exact_size(vec2(10., 16.), Sense::hover());
+                    ui.painter().circle_filled(dot_r.center(), 4., accent);
                     ui.label(bold(
-                        l.t(
-                            "설정 체크리스트",
-                            "Setup checklist",
-                            "設定チェックリスト",
-                            "设置检查清单",
-                        ),
-                        17.,
+                        if pending {
+                            l.t(
+                                "장치 상태 확인 중…",
+                                "Checking audio and VRChat…",
+                                "接続状態を確認中…",
+                                "正在检查连接状态…",
+                            )
+                        } else if all_ok {
+                            l.t(
+                                "연결 준비 완료",
+                                "All connections ready",
+                                "接続の準備が整っています",
+                                "所有连接已就绪",
+                            )
+                        } else {
+                            l.t(
+                                "확인 필요한 항목 있음",
+                                "Action needed before starting",
+                                "確認が必要な項目があります",
+                                "有需要确认的项目",
+                            )
+                        },
+                        14.5,
                     ));
-                    ui.label(
-                        RichText::new(l.t("자동 확인", "Auto-check", "自動チェック", "自动检查"))
-                            .color(MUTE)
-                            .size(13.),
-                    );
+                    if all_ok {
+                        badge(
+                            ui,
+                            l.t("정상", "Ready", "正常", "正常"),
+                            Color32::from_rgba_unmultiplied(48, 209, 88, 34),
+                            GREEN,
+                        );
+                    } else if !pending {
+                        badge(
+                            ui,
+                            &format!("{issue_count}"),
+                            Color32::from_rgba_unmultiplied(255, 159, 10, 40),
+                            ALERT,
+                        );
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
+                            .button(l.t("상세 체크", "Details", "詳細チェック", "详情检查"))
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.open_checks(ctx);
+                        }
+                        if ui
                             .button(l.t("다시 확인", "Recheck", "再確認", "重新检查"))
+                            .on_hover_cursor(CursorIcon::PointingHand)
                             .clicked()
                             && self.devices_rx.is_none()
                         {
                             self.discover(ctx);
                         }
-                        if ui
-                            .add_enabled(
-                                self.devices_ready && !self.load_error,
-                                Button::new(l.t("자동 설정", "Auto setup", "自動設定", "自动设置")),
-                            )
-                            .clicked()
+                        if !all_ok
+                            && ui
+                                .add_enabled(
+                                    self.devices_ready && !self.load_error,
+                                    Button::new(
+                                        bold(
+                                            l.t("자동 설정", "Auto setup", "自動設定", "自动设置"),
+                                            13.5,
+                                        )
+                                        .color(Color32::WHITE),
+                                    )
+                                    .fill(PRIMARY_FILL)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(8),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
                         {
                             let plan = self.devices.plan(&self.cfg);
                             self.open_checks(ctx);
@@ -566,45 +632,46 @@ impl Studio {
                         }
                     });
                 });
-                let items = self.check_items();
-                let cols = if ui.available_width() < 810. { 4 } else { 6 };
-                for group in items.chunks(cols) {
-                    ui.columns(cols, |columns| {
-                        for (col, item) in columns.iter_mut().zip(group.iter()) {
-                            let pending = !self.devices_ready;
-                            let state = if pending {
-                                l.t("확인 중", "Checking", "確認中", "检查中")
-                            } else {
-                                item.state
-                            };
-                            let color = if pending {
-                                MUTE
-                            } else if item.ok {
-                                MINT
-                            } else {
-                                ALERT
-                            };
-                            let response = col
-                                .vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.;
-                                    ui.label(RichText::new(item.title).size(14.).color(TEXT));
-                                    ui.label(RichText::new(state).size(13.).color(color));
-                                })
-                                .response;
-                            if col
-                                .interact(
-                                    response.rect,
-                                    Id::new(("check-result", item.title)),
-                                    Sense::click(),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .on_hover_text(&item.detail)
-                                .clicked()
-                            {
-                                self.open_checks(ctx);
+                if !all_ok {
+                    ui.add_space(6.);
+                    let cols = if ui.available_width() < 810. { 3 } else { 5 };
+                    for group in items.chunks(cols) {
+                        ui.columns(cols, |columns| {
+                            for (col, item) in columns.iter_mut().zip(group.iter()) {
+                                let state = if pending {
+                                    l.t("확인 중", "Checking", "確認中", "检查中")
+                                } else {
+                                    item.state
+                                };
+                                let color = if pending {
+                                    MUTE
+                                } else if item.ok {
+                                    GREEN
+                                } else {
+                                    ALERT
+                                };
+                                let response = col
+                                    .vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.;
+                                        ui.label(RichText::new(item.title).size(13.).color(MUTE));
+                                        ui.label(bold(state, 13.5).color(color));
+                                    })
+                                    .response;
+                                if col
+                                    .interact(
+                                        response.rect,
+                                        Id::new(("check-result", item.title)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(&item.detail)
+                                    .clicked()
+                                {
+                                    self.open_checks(ctx);
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
                 }
             });
     }
@@ -612,8 +679,17 @@ impl Studio {
         let l = self.lang;
         for check in self.check_items() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(bold(check.title, 16.));
-                ui.colored_label(if check.ok { MINT } else { ALERT }, check.state);
+                ui.label(bold(check.title, 15.5));
+                badge(
+                    ui,
+                    check.state,
+                    if check.ok {
+                        Color32::from_rgba_unmultiplied(48, 209, 88, 34)
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 159, 10, 40)
+                    },
+                    if check.ok { GREEN } else { ALERT },
+                );
                 if !check.detail.is_empty() {
                     hint(ui, &check.detail);
                 }

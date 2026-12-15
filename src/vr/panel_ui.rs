@@ -1,8 +1,14 @@
 mod paint;
 use super::menu::Command;
-use crate::theme::{CANVAS, INK, LINE, MUTE, NAV, PAPER, TEXT};
+use crate::theme::TEXT;
 use eframe::egui::Color32;
 pub(super) use paint::{Icon, Renderer};
+
+pub const GLASS_BG: Color32 = Color32::from_rgba_premultiplied(23, 24, 31, 240);
+pub const GLASS_RIM: Color32 = Color32::from_rgb(76, 80, 94);
+pub const PLATTER: Color32 = Color32::from_rgb(41, 43, 52);
+pub const WELL: Color32 = Color32::from_rgb(30, 32, 40);
+pub const ACTIVE_TINT: Color32 = Color32::from_rgb(28, 57, 94);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -120,7 +126,7 @@ impl Layout {
         self.surface(b, radius, c, None, None);
     }
     pub(super) fn button(&mut self, b: Rect, fill: Color32, stroke: Option<Color32>, cmd: Command) {
-        self.surface(b, 11, fill, stroke, Some(cmd));
+        self.surface(b, 14, fill, stroke, Some(cmd));
     }
     pub(super) fn label(&mut self, b: Rect, s: &str, px: i32, bold: bool, c: Color32) {
         self.parts
@@ -133,22 +139,36 @@ impl Layout {
         self.parts.push(Part::Icon(r(x, y, size, size), id, c));
     }
     pub(super) fn toggle(&mut self, x: i32, y: i32, on: bool, accent: Color32) {
-        self.fill(r(x, y, 54, 30), 15, if on { accent } else { NAV });
+        self.fill(
+            r(x, y, 54, 30),
+            15,
+            if on {
+                accent
+            } else {
+                Color32::from_rgb(68, 70, 82)
+            },
+        );
         self.fill(
             r(x + if on { 28 } else { 4 }, y + 4, 22, 22),
             11,
-            if on { INK } else { MUTE },
+            Color32::WHITE,
         );
     }
     pub(super) fn icon_button(&mut self, b: Rect, id: Icon, cmd: Option<Command>) {
         let enabled = cmd.is_some();
-        self.surface(b, 10, if enabled { PAPER } else { CANVAS }, Some(LINE), cmd);
+        self.surface(
+            b,
+            12,
+            if enabled { PLATTER } else { WELL },
+            Some(GLASS_RIM),
+            cmd,
+        );
         self.icon(
             b.x + (b.w - 26) / 2,
             b.y + (b.h - 26) / 2,
             26,
             id,
-            if enabled { TEXT } else { LINE },
+            if enabled { TEXT } else { GLASS_RIM },
         );
     }
 }

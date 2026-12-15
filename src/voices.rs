@@ -289,36 +289,42 @@ impl Voices {
                 }
             });
         let display = display.to_owned();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::bold(
-                l.t("번역 목소리", "Translation voice", "翻訳の音声", "翻译声音"),
-                16.,
-            ));
-            theme::hint(ui, &display);
-            if ui
-                .button(l.t("목소리 선택", "Choose voice", "音声を選ぶ", "选择声音"))
-                .clicked()
-            {
-                self.page = Some(Page::Library);
-                self.selected = current.into();
-                if !self.key.is_empty() && self.rx.is_none() {
-                    self.run(Command::List, rt, c, ui.ctx().clone());
-                }
-            }
-            if ui
-                .button(l.t(
-                    "새 목소리 녹음",
-                    "Record a voice",
-                    "新しい音声を録音",
-                    "录制新声音",
-                ))
-                .clicked()
-            {
-                self.page = Some(Page::Record);
-                if !self.key.is_empty() && !self.loaded && self.rx.is_none() {
-                    self.run(Command::List, rt, c, ui.ctx().clone());
-                }
-            }
+        theme::group_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::bold(
+                    l.t("번역 목소리", "Translation voice", "翻訳の音声", "翻译声音"),
+                    15.5,
+                ));
+                theme::badge(ui, &display, theme::ELEVATED, theme::TEXT);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(l.t(
+                            "새 목소리 녹음",
+                            "Record a voice",
+                            "新しい音声を録音",
+                            "录制新声音",
+                        ))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.page = Some(Page::Record);
+                        if !self.key.is_empty() && !self.loaded && self.rx.is_none() {
+                            self.run(Command::List, rt, c, ui.ctx().clone());
+                        }
+                    }
+                    if ui
+                        .button(l.t("목소리 선택", "Choose voice", "音声を選ぶ", "选择声音"))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.page = Some(Page::Library);
+                        self.selected = current.into();
+                        if !self.key.is_empty() && self.rx.is_none() {
+                            self.run(Command::List, rt, c, ui.ctx().clone());
+                        }
+                    }
+                });
+            });
         });
     }
     pub fn dialog(&mut self, ctx: &egui::Context, c: &mut Config, l: Lang, rt: &Runtime) {
@@ -393,7 +399,7 @@ impl Voices {
         let frame = egui::Frame::new()
             .fill(theme::PAPER)
             .inner_margin(22)
-            .corner_radius(12)
+            .corner_radius(14)
             .stroke(egui::Stroke::new(1_f32, theme::LINE));
         let modal = egui::Modal::new(egui::Id::new("soniox-voice-studio"))
             .frame(frame)
@@ -407,7 +413,7 @@ impl Voices {
                             "Soniox の音声",
                             "Soniox 声音",
                         ),
-                        23.,
+                        22.,
                     ));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(l.t("닫기", "Close", "閉じる", "关闭")).clicked() {
@@ -415,9 +421,12 @@ impl Voices {
                         }
                     });
                 });
-                ui.horizontal(|ui| {
-                    ui.add_enabled_ui(self.capture.is_none(), |ui| {
-                        for (tab, label) in [
+                ui.add_space(6.);
+                ui.add_enabled_ui(self.capture.is_none(), |ui| {
+                    if let Some(tab) = theme::segmented(
+                        ui,
+                        page,
+                        &[
                             (
                                 Page::Library,
                                 l.t("내 목소리", "My voices", "自分の音声", "我的声音"),
@@ -430,21 +439,17 @@ impl Voices {
                                 Page::File,
                                 l.t("파일 사용", "Audio file", "音声ファイル", "音频文件"),
                             ),
-                        ] {
-                            if ui.selectable_label(page == tab, label).clicked() {
-                                page = tab;
-                                self.delete = None;
-                                if tab == Page::Library
-                                    && !self.loaded
-                                    && !self.key.is_empty()
-                                    && idle
-                                {
-                                    self.run(Command::List, rt, c, ctx.clone());
-                                }
-                            }
+                        ],
+                        ui.available_width().min(440.),
+                    ) {
+                        page = tab;
+                        self.delete = None;
+                        if tab == Page::Library && !self.loaded && !self.key.is_empty() && idle {
+                            self.run(Command::List, rt, c, ctx.clone());
                         }
-                    });
+                    }
                 });
+                ui.add_space(6.);
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt("voice-body")
@@ -492,9 +497,11 @@ impl Voices {
                                         self.delete = None;
                                     }
                                     if c.s("/soniox/voice") == voice.id {
-                                        ui.colored_label(
-                                            theme::MINT,
+                                        theme::badge(
+                                            ui,
                                             l.t("사용 중", "In use", "使用中", "使用中"),
+                                            egui::Color32::from_rgba_unmultiplied(48, 209, 88, 34),
+                                            theme::GREEN,
                                         );
                                     } else if voice.status != "ready" {
                                         theme::hint(ui, &voice.status);
@@ -512,21 +519,30 @@ impl Voices {
                                         if ui
                                             .add_enabled(
                                                 v.status != "failed",
-                                                egui::Button::new(if ready {
-                                                    l.t(
-                                                        "이 목소리 사용",
-                                                        "Use voice",
-                                                        "この音声を使う",
-                                                        "使用此声音",
+                                                egui::Button::new(
+                                                    theme::bold(
+                                                        if ready {
+                                                            l.t(
+                                                                "이 목소리 사용",
+                                                                "Use voice",
+                                                                "この音声を使う",
+                                                                "使用此声音",
+                                                            )
+                                                        } else {
+                                                            l.t(
+                                                                "음성 준비",
+                                                                "Prepare voice",
+                                                                "音声を準備",
+                                                                "准备声音",
+                                                            )
+                                                        },
+                                                        14.,
                                                     )
-                                                } else {
-                                                    l.t(
-                                                        "음성 준비",
-                                                        "Prepare voice",
-                                                        "音声を準備",
-                                                        "准备声音",
-                                                    )
-                                                }),
+                                                    .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(theme::PRIMARY_FILL)
+                                                .stroke(egui::Stroke::NONE)
+                                                .corner_radius(9),
                                             )
                                             .clicked()
                                         {
@@ -573,14 +589,16 @@ impl Voices {
                                                 "要删除的声音"
                                             )
                                         ));
-                                        if ui
-                                            .button(l.t(
+                                        if theme::secondary_danger(
+                                            ui,
+                                            l.t(
                                                 "영구 삭제",
                                                 "Delete permanently",
                                                 "完全に削除",
                                                 "永久删除",
-                                            ))
-                                            .clicked()
+                                            ),
+                                        )
+                                        .clicked()
                                         {
                                             self.delete = None;
                                             self.run(Command::Delete(id), rt, c, ctx.clone());

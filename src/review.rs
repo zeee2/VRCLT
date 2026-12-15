@@ -156,7 +156,7 @@ impl Review {
 
     fn wake(&self) {
         if let Some(ctx) = &self.inner.ctx {
-            ctx.request_repaint();
+            crate::platform::wake_console(ctx);
         }
     }
 }
@@ -177,7 +177,7 @@ fn run(inner: Arc<Inner>, jobs: Receiver<Job>, decisions: Receiver<(String, bool
         }
         *inner.pending.lock() = Some(prompt.clone());
         if let Some(ctx) = &inner.ctx {
-            ctx.request_repaint();
+            crate::platform::wake_console(ctx);
         }
         let deadline = std::time::Instant::now() + REVIEW_TIMEOUT;
         let mut approved = false;
@@ -207,7 +207,7 @@ fn run(inner: Arc<Inner>, jobs: Receiver<Job>, decisions: Receiver<(String, bool
             current.reverse.clear();
         }
         if let Some(ctx) = &inner.ctx {
-            ctx.request_repaint();
+            crate::platform::wake_console(ctx);
         }
     }
 }

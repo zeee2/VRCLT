@@ -1,14 +1,15 @@
 use super::{
     View,
     menu::{Command, Menu},
-    panel_ui::{Icon, Layout, r},
+    panel_ui::{ACTIVE_TINT, GLASS_BG, GLASS_RIM, Icon, Layout, PLATTER, WELL, r},
     placement::Panel,
     wrist::{Screen, available},
 };
 use crate::{
     labels::{Lang, engine_name, lang_name},
-    theme::{CANVAS, INK, LINE, MINT, MUTE, PAPER, SKY, SOFT, TEXT},
+    theme::{BLUE, GREEN, INK, MUTE, PRIMARY_FILL, SKY, TEXT},
 };
+use eframe::egui::Color32;
 
 pub const WIDTH: i32 = 960;
 pub const HEIGHT: i32 = 484;
@@ -133,11 +134,11 @@ fn title(screen: Screen, l: Lang) -> &'static str {
 pub fn layout(menu: &Menu, v: &View, l: Lang) -> Layout {
     let mut ui = Layout::new(WIDTH, HEIGHT);
     let screen = menu.dashboard;
-    ui.surface(r(0, 0, WIDTH, HEIGHT), 18, CANVAS, Some(LINE), None);
-    ui.fill(r(1, 1, 226, HEIGHT - 2), 17, INK);
-    ui.fill(r(226, 1, 1, HEIGHT - 2), 0, LINE);
-    ui.icon(26, 29, 39, Icon::Brand, SKY);
-    ui.label(r(77, 18, 133, 62), "VRCLT", 40, true, TEXT);
+    ui.surface(r(0, 0, WIDTH, HEIGHT), 22, GLASS_BG, Some(GLASS_RIM), None);
+    ui.fill(r(1, 1, 226, HEIGHT - 2), 20, INK);
+    ui.fill(r(226, 1, 1, HEIGHT - 2), 0, GLASS_RIM);
+    ui.icon(24, 24, 36, Icon::Brand, SKY);
+    ui.label(r(70, 16, 136, 54), "VRCLT", 38, true, TEXT);
     for (i, (dest, icon)) in [
         (Screen::Live, Icon::Talk),
         (Screen::Captions, Icon::Captions),
@@ -145,11 +146,12 @@ pub fn layout(menu: &Menu, v: &View, l: Lang) -> Layout {
         (Screen::Placement, Icon::Placement),
         (Screen::Interface, Icon::Globe),
         (Screen::Voice { page: 0 }, Icon::Voice),
+        (Screen::History, Icon::History),
     ]
     .into_iter()
     .enumerate()
     {
-        let top = 101 + i as i32 * 49;
+        let top = 92 + i as i32 * 43;
         let selected = screen == dest
             || matches!(
                 (screen, dest),
@@ -157,25 +159,22 @@ pub fn layout(menu: &Menu, v: &View, l: Lang) -> Layout {
                     | (Screen::Languages { .. }, Screen::Live)
             );
         ui.surface(
-            r(14, top, 198, 45),
-            10,
-            if selected { SOFT } else { INK },
-            None,
+            r(14, top, 198, 39),
+            12,
+            if selected { ACTIVE_TINT } else { INK },
+            selected.then_some(BLUE),
             Some(Command::Open(dest)),
         );
-        if selected {
-            ui.fill(r(14, top + 12, 4, 25), 2, SKY);
-        }
-        ui.icon(30, top + 12, 24, icon, if selected { SKY } else { MUTE });
+        ui.icon(30, top + 9, 22, icon, if selected { SKY } else { MUTE });
         ui.label(
-            r(67, top, 136, 45),
+            r(64, top, 138, 39),
             title(dest, l),
-            24,
+            22,
             selected,
             if selected { TEXT } else { MUTE },
         );
     }
-    ui.fill(r(25, 398, 174, 1), 0, LINE);
+    ui.fill(r(25, 400, 174, 1), 0, GLASS_RIM);
     ui.label(
         r(27, 404, 171, 30),
         l.t(
@@ -196,34 +195,36 @@ pub fn layout(menu: &Menu, v: &View, l: Lang) -> Layout {
         TEXT,
     );
 
-    ui.label(r(256, 19, 341, 67), title(screen, l), 47, true, TEXT);
+    ui.label(r(256, 19, 360, 62), title(screen, l), 42, true, TEXT);
     let state = if v.running {
         l.t("통역 중", "Running", "通訳中", "翻译中")
     } else {
         l.t("대기 중", "Standby", "待機中", "待机中")
     };
-    ui.fill(r(656, 45, 10, 10), 5, if v.running { MINT } else { MUTE });
+    ui.fill(r(656, 44, 10, 10), 5, if v.running { GREEN } else { MUTE });
     ui.label(
-        r(675, 27, 82, 46),
+        r(675, 26, 82, 46),
         state,
         22,
         false,
-        if v.running { MINT } else { MUTE },
+        if v.running { GREEN } else { MUTE },
     );
     let (icon, action) = if v.running {
         (Icon::Restart, l.t("재시작", "Restart", "再起動", "重启"))
     } else {
         (Icon::Play, l.start())
     };
-    ui.button(
-        r(771, 23, 157, 54),
-        if v.running { PAPER } else { SOFT },
-        Some(if v.running { LINE } else { SKY }),
-        Command::Session,
+    ui.surface(
+        r(771, 23, 157, 52),
+        26,
+        if v.running { PLATTER } else { PRIMARY_FILL },
+        Some(if v.running { GLASS_RIM } else { BLUE }),
+        Some(Command::Session),
     );
-    ui.icon(785, 38, 24, icon, SKY);
-    ui.center(r(812, 23, 107, 54), action, 26, true, TEXT);
-    ui.fill(r(255, 95, 673, 1), 0, LINE);
+    let cta_fg = if v.running { TEXT } else { Color32::WHITE };
+    ui.icon(787, 37, 24, icon, cta_fg);
+    ui.center(r(814, 23, 104, 52), action, 25, true, cta_fg);
+    ui.fill(r(255, 95, 673, 1), 0, GLASS_RIM);
     if screen == Screen::Live {
         live(&mut ui, v, l);
     } else {
@@ -234,19 +235,20 @@ pub fn layout(menu: &Menu, v: &View, l: Lang) -> Layout {
             let inbound = screen == Screen::Captions;
             let enabled = v.cfg.b(crate::config::Config::speech_filter_path(inbound));
             let gpu = v.cfg.b(crate::config::Config::nemotron_path(inbound));
-            ui.button(
+            ui.surface(
                 r(256, 420, 320, 52),
-                PAPER,
-                Some(LINE),
-                Command::SpeechFilter(inbound),
+                14,
+                PLATTER,
+                Some(GLASS_RIM),
+                Some(Command::SpeechFilter(inbound)),
             );
             ui.label(r(272, 420, 220, 52), l.speech_filter(), 25, true, TEXT);
-            ui.toggle(506, 431, enabled, if inbound { MINT } else { SKY });
+            ui.toggle(506, 431, enabled, if inbound { GREEN } else { SKY });
             ui.surface(
                 r(586, 420, 342, 52),
-                10,
-                PAPER,
-                Some(LINE),
+                14,
+                PLATTER,
+                Some(GLASS_RIM),
                 enabled.then_some(Command::Nemotron(inbound)),
             );
             ui.center(
@@ -289,7 +291,7 @@ fn live(ui: &mut Layout, v: &View, l: Lang) {
     let c = &v.cfg;
     for (i, x, accent, icon, name) in [
         (0, 256, SKY, Icon::Mic, l.out()),
-        (1, 600, MINT, Icon::Captions, l.incoming()),
+        (1, 600, GREEN, Icon::Captions, l.incoming()),
     ] {
         let inbound = i == 1;
         let on = c.b(if inbound {
@@ -307,16 +309,17 @@ fn live(ui: &mut Layout, v: &View, l: Lang) {
             .position(|s| *s == code)
             .unwrap_or(0)
             / 9;
-        ui.surface(r(x, 117, 328, 245), 15, PAPER, Some(LINE), None);
-        ui.button(r(x + 6, 123, 316, 62), PAPER, None, Command::Lane(i));
+        ui.surface(r(x, 117, 328, 245), 18, PLATTER, Some(GLASS_RIM), None);
+        ui.button(r(x + 6, 123, 316, 62), PLATTER, None, Command::Lane(i));
         ui.icon(x + 17, 139, 29, icon, accent);
-        ui.label(r(x + 56, 122, 189, 62), name, 30, true, TEXT);
+        ui.label(r(x + 56, 122, 189, 62), name, 29, true, TEXT);
         ui.toggle(x + 254, 139, on, accent);
-        ui.button(
+        ui.surface(
             r(x + 14, 193, 300, 101),
-            INK,
-            Some(LINE),
-            Command::Open(Screen::Languages { inbound, page }),
+            16,
+            WELL,
+            Some(GLASS_RIM),
+            Some(Command::Open(Screen::Languages { inbound, page })),
         );
         ui.label(
             r(x + 31, 200, 246, 31),
@@ -325,7 +328,7 @@ fn live(ui: &mut Layout, v: &View, l: Lang) {
             false,
             MUTE,
         );
-        ui.label(r(x + 31, 228, 229, 58), lang_name(code), 42, true, TEXT);
+        ui.label(r(x + 31, 228, 229, 58), lang_name(code), 40, true, TEXT);
         ui.icon(x + 271, 235, 22, Icon::Chevron, accent);
         let detail = if inbound {
             c.s("/inbound/process")
@@ -344,7 +347,7 @@ fn live(ui: &mut Layout, v: &View, l: Lang) {
         if !inbound {
             ui.button(
                 r(x + 7, 302, 314, 51),
-                PAPER,
+                PLATTER,
                 None,
                 Command::Open(Screen::Microphones),
             );
@@ -370,11 +373,11 @@ fn live(ui: &mut Layout, v: &View, l: Lang) {
         );
     }
     if c.s("/app/mode") == "vrchat" {
-        ui.fill(r(256, 382, 672, 1), 0, LINE);
+        ui.fill(r(256, 382, 672, 1), 0, GLASS_RIM);
         ui.label(
             r(256, 397, 158, 60),
             l.t("보내는 방식", "Send as", "送信方法", "发送方式"),
-            26,
+            25,
             true,
             TEXT,
         );
@@ -388,17 +391,18 @@ fn live(ui: &mut Layout, v: &View, l: Lang) {
             ),
         ] {
             let selected = text == v.cable.text_only(c);
-            ui.button(
+            ui.surface(
                 r(x, 397, 251, 60),
-                if selected { SOFT } else { INK },
-                Some(if selected { SKY } else { LINE }),
-                Command::TextOnly(text),
+                16,
+                if selected { ACTIVE_TINT } else { WELL },
+                Some(if selected { BLUE } else { GLASS_RIM }),
+                Some(Command::TextOnly(text)),
             );
             ui.icon(x + 17, 415, 24, icon, if selected { SKY } else { MUTE });
             ui.center(
                 r(x + 51, 397, 188, 60),
                 name,
-                27,
+                26,
                 true,
                 if selected { TEXT } else { MUTE },
             );

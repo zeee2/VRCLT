@@ -1,15 +1,16 @@
 pub(super) use super::panel_ui::Layout;
 #[cfg(test)]
 use super::panel_ui::Part;
-use super::panel_ui::{Icon, r};
+use super::panel_ui::{ACTIVE_TINT, GLASS_BG, GLASS_RIM, Icon, PLATTER, WELL, r};
 use super::{
     Panel, View,
     menu::{Command, Menu, MicStatus},
 };
 use crate::{
     labels::{LANGUAGES, Lang, lang_name},
-    theme::{CANVAS, INK, LINE, MINT, MUTE, PAPER, SKY, SOFT, TEXT},
+    theme::{BLUE, GREEN, MUTE, PRIMARY_FILL, SKY, TEXT},
 };
+use eframe::egui::Color32;
 pub const WIDTH: i32 = 720;
 pub const HEIGHT: i32 = 480;
 
@@ -28,10 +29,10 @@ pub enum Screen {
 }
 impl Layout {
     fn header(&mut self, menu: &Menu, v: &View, l: Lang) {
-        self.surface(r(0, 0, WIDTH, HEIGHT), 23, CANVAS, Some(LINE), None);
-        self.icon(23, 20, 43, Icon::Brand, SKY);
-        self.label(r(78, 12, 115, 53), "VRCLT", 38, true, TEXT);
-        self.fill(r(201, 24, 1, 30), 0, LINE);
+        self.surface(r(0, 0, WIDTH, HEIGHT), 26, GLASS_BG, Some(GLASS_RIM), None);
+        self.icon(24, 21, 38, Icon::Brand, SKY);
+        self.label(r(72, 13, 112, 52), "VRCLT", 36, true, TEXT);
+        self.fill(r(194, 24, 1, 30), 0, GLASS_RIM);
         let section = match menu.screen {
             Screen::Live => match v.cfg.engine(false) {
                 "soniox" => "Soniox",
@@ -87,66 +88,77 @@ impl Layout {
             },
         );
         if menu.screen == Screen::Live {
-            self.fill(r(376, 34, 10, 10), 5, if v.running { MINT } else { MUTE });
+            self.fill(r(374, 34, 10, 10), 5, if v.running { GREEN } else { MUTE });
             self.label(
-                r(396, 16, 116, 46),
+                r(394, 16, 116, 46),
                 if v.running {
                     l.t("통역 중", "Running", "通訳中", "翻译中")
                 } else {
                     l.t("대기 중", "Standby", "待機中", "待机中")
                 },
-                24,
+                23,
                 false,
-                if v.running { MINT } else { MUTE },
+                if v.running { GREEN } else { MUTE },
             );
             let (label, id) = if v.running {
                 (l.t("재시작", "Restart", "再起動", "重启"), Icon::Restart)
             } else {
                 (l.start(), Icon::Play)
             };
-            self.button(
-                r(521, 13, 175, 54),
-                if v.running { PAPER } else { SKY },
-                Some(if v.running { LINE } else { SKY }),
-                Command::Session,
+            self.surface(
+                r(520, 14, 176, 52),
+                26,
+                if v.running { PLATTER } else { PRIMARY_FILL },
+                Some(if v.running { GLASS_RIM } else { BLUE }),
+                Some(Command::Session),
             );
-            let fg = if v.running { TEXT } else { INK };
-            self.icon(539, 28, 24, id, fg);
-            self.center(r(568, 16, 114, 47), label, 27, true, fg);
+            let fg = if v.running { TEXT } else { Color32::WHITE };
+            self.icon(540, 28, 24, id, fg);
+            self.center(r(568, 16, 114, 48), label, 26, true, fg);
         }
-        self.fill(r(1, 79, WIDTH - 2, 1), 0, LINE);
+        self.fill(r(20, 79, WIDTH - 40, 1), 0, GLASS_RIM);
     }
     fn footer(&mut self, screen: Screen, l: Lang) {
-        self.fill(r(24, 394, 672, 1), 0, LINE);
+        self.fill(r(24, 394, 672, 1), 0, GLASS_RIM);
         let live = matches!(screen, Screen::Live | Screen::Languages { .. });
+        let history = screen == Screen::History;
+        let settings = !live && !history;
         for (i, id, label, dest, active) in [
             (
                 0,
                 Icon::Talk,
-                l.t("통역 콘솔", "Console", "通訳コンソール", "翻译控制台"),
+                l.t("콘솔", "Console", "コンソール", "控制台"),
                 Screen::Live,
                 live,
             ),
             (
                 1,
+                Icon::History,
+                l.t("번역 기록", "History", "履歴", "记录"),
+                Screen::History,
+                history,
+            ),
+            (
+                2,
                 Icon::Settings,
                 l.t("설정", "Settings", "設定", "设置"),
                 Screen::Settings,
-                !live,
+                settings,
             ),
         ] {
-            let x = 24 + i * 342;
-            self.button(
-                r(x, 407, 330, 54),
-                if active { SOFT } else { INK },
-                if active { Some(SKY) } else { Some(LINE) },
-                Command::Open(dest),
+            let x = 24 + i * 228;
+            self.surface(
+                r(x, 406, 216, 54),
+                18,
+                if active { ACTIVE_TINT } else { WELL },
+                Some(if active { BLUE } else { GLASS_RIM }),
+                Some(Command::Open(dest)),
             );
-            self.icon(x + 44, 421, 26, id, if active { SKY } else { MUTE });
+            self.icon(x + 22, 421, 24, id, if active { SKY } else { MUTE });
             self.center(
-                r(x + 73, 409, 194, 50),
+                r(x + 52, 408, 148, 50),
                 label,
-                28,
+                25,
                 true,
                 if active { TEXT } else { MUTE },
             );
@@ -157,9 +169,9 @@ impl Layout {
         let vrchat = c.s("/app/mode") == "vrchat";
         if vrchat {
             self.label(
-                r(24, 99, 151, 51),
+                r(24, 98, 151, 51),
                 l.t("보내는 방식", "Send as", "送信方法", "发送方式"),
-                25,
+                24,
                 false,
                 MUTE,
             );
@@ -174,23 +186,24 @@ impl Layout {
                 ),
             ] {
                 let selected = on == text;
-                self.button(
-                    r(x, 96, 253, 57),
-                    if selected { SOFT } else { INK },
-                    Some(if selected { SKY } else { LINE }),
-                    Command::TextOnly(on),
+                self.surface(
+                    r(x, 96, 253, 56),
+                    16,
+                    if selected { ACTIVE_TINT } else { WELL },
+                    Some(if selected { BLUE } else { GLASS_RIM }),
+                    Command::TextOnly(on).into(),
                 );
-                self.icon(x + 17, 112, 25, id, if selected { SKY } else { MUTE });
+                self.icon(x + 17, 111, 24, id, if selected { SKY } else { MUTE });
                 self.center(
-                    r(x + 48, 99, 190, 51),
+                    r(x + 48, 98, 190, 52),
                     title,
-                    27,
+                    26,
                     true,
                     if selected { TEXT } else { MUTE },
                 );
             }
         }
-        let y = if vrchat { 170 } else { 103 };
+        let y = if vrchat { 168 } else { 100 };
         for (i, accent, title) in [
             (
                 0,
@@ -199,7 +212,7 @@ impl Layout {
             ),
             (
                 1,
-                MINT,
+                GREEN,
                 l.t("상대방 자막", "Their captions", "相手の字幕", "对方字幕"),
             ),
         ] {
@@ -216,15 +229,15 @@ impl Layout {
             } else {
                 "/outbound/target_language"
             });
-            self.surface(r(x, y, width, 374 - y), 15, PAPER, Some(LINE), None);
+            self.surface(r(x, y, width, 378 - y), 20, PLATTER, Some(GLASS_RIM), None);
             self.button(
                 r(x + 6, y + 6, width - 12, 66),
-                PAPER,
+                PLATTER,
                 None,
                 Command::Lane(i as usize),
             );
-            self.fill(r(x + 15, y + 24, 5, 28), 2, accent);
-            self.label(r(x + 32, y + 8, 174, 59), title, 31, true, TEXT);
+            self.fill(r(x + 16, y + 29, 10, 18), 5, accent);
+            self.label(r(x + 34, y + 9, 174, 58), title, 29, true, TEXT);
             self.center(
                 r(x + 206, y + 10, 49, 56),
                 if on {
@@ -232,33 +245,34 @@ impl Layout {
                 } else {
                     l.t("끔", "Off", "オフ", "关")
                 },
-                22,
+                21,
                 true,
                 if on { accent } else { MUTE },
             );
-            self.toggle(x + width - 71, y + 23, on, accent);
-            self.fill(r(x + 16, y + 76, width - 32, 1), 0, LINE);
+            self.toggle(x + width - 71, y + 24, on, accent);
+            self.fill(r(x + 16, y + 76, width - 32, 1), 0, GLASS_RIM);
             let languages = available(v, inbound);
             let page = languages.iter().position(|s| *s == code).unwrap_or(0) / 9;
             let top = y + 85;
-            let height = 374 - top - 12;
-            self.button(
+            let height = 378 - top - 12;
+            self.surface(
                 r(x + 12, top, width - 24, height),
-                INK,
-                Some(LINE),
-                Command::Open(Screen::Languages { inbound, page }),
+                16,
+                WELL,
+                Some(GLASS_RIM),
+                Some(Command::Open(Screen::Languages { inbound, page })),
             );
             self.label(
                 r(x + 28, top + 7, width - 60, 32),
                 l.t("번역할 언어", "Translate into", "翻訳先", "目标语言"),
-                22,
+                21,
                 false,
                 MUTE,
             );
             self.label(
-                r(x + 28, top + 35, width - 85, height - 39),
+                r(x + 28, top + 36, width - 85, height - 40),
                 lang_name(code),
-                43,
+                40,
                 true,
                 TEXT,
             );
@@ -274,21 +288,22 @@ impl Layout {
     fn settings(&mut self, v: &View, l: Lang) {
         for (i, inbound) in [false, true].into_iter().enumerate() {
             let x = 24 + i as i32 * 344;
-            self.button(
-                r(x, 88, 328, 62),
-                PAPER,
-                Some(LINE),
-                Command::Open(Screen::Engines { inbound }),
+            self.surface(
+                r(x, 92, 328, 64),
+                16,
+                PLATTER,
+                Some(GLASS_RIM),
+                Some(Command::Open(Screen::Engines { inbound })),
             );
             self.icon(
-                x + 15,
-                105,
-                25,
-                Icon::Talk,
-                if inbound { MINT } else { SKY },
+                x + 16,
+                111,
+                26,
+                Icon::Engine,
+                if inbound { GREEN } else { SKY },
             );
             self.label(
-                r(x + 51, 91, 205, 56),
+                r(x + 54, 96, 190, 56),
                 if inbound {
                     l.t("자막 엔진", "Caption engine", "字幕エンジン", "字幕引擎")
                 } else {
@@ -299,11 +314,11 @@ impl Layout {
                 TEXT,
             );
             self.center(
-                r(x + 245, 95, 68, 48),
+                r(x + 242, 98, 72, 52),
                 &crate::labels::engine_name(v.cfg.engine(inbound)),
                 17,
                 true,
-                if inbound { MINT } else { SKY },
+                if inbound { GREEN } else { SKY },
             );
         }
         for (i, (id, label, screen, color)) in [
@@ -317,13 +332,13 @@ impl Layout {
                 Icon::Placement,
                 l.t("패널 배치", "Panel placement", "パネル配置", "面板位置"),
                 Screen::Placement,
-                MINT,
+                GREEN,
             ),
             (
                 Icon::Mic,
                 l.t("마이크", "Microphone", "マイク", "麦克风"),
                 Screen::Microphones,
-                MINT,
+                GREEN,
             ),
             (
                 Icon::Globe,
@@ -331,31 +346,33 @@ impl Layout {
                 Screen::Interface,
                 SKY,
             ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = 24 + (i % 2) as i32 * 344;
-            let y = 160 + (i / 2) as i32 * 70;
-            self.button(r(x, y, 328, 60), PAPER, Some(LINE), Command::Open(screen));
-            self.icon(x + 15, y + 16, 27, id, color);
-            self.label(r(x + 55, y + 4, 245, 52), label, 26, true, TEXT);
-        }
-        for (i, (id, label, screen)) in [
-            (Icon::Voice, l.voice_output(), Screen::Voice { page: 0 }),
             (
-                Icon::Talk,
+                Icon::Voice,
+                l.voice_output(),
+                Screen::Voice { page: 0 },
+                SKY,
+            ),
+            (
+                Icon::History,
                 l.t("번역 기록", "History", "翻訳履歴", "翻译记录"),
                 Screen::History,
+                GREEN,
             ),
         ]
         .into_iter()
         .enumerate()
         {
-            let x = 24 + i as i32 * 344;
-            self.button(r(x, 312, 328, 60), PAPER, Some(LINE), Command::Open(screen));
-            self.icon(x + 15, 328, 27, id, SKY);
-            self.label(r(x + 55, 316, 245, 52), label, 25, true, TEXT);
+            let x = 24 + (i % 2) as i32 * 344;
+            let y = 166 + (i / 2) as i32 * 74;
+            self.surface(
+                r(x, y, 328, 64),
+                16,
+                PLATTER,
+                Some(GLASS_RIM),
+                Some(Command::Open(screen)),
+            );
+            self.icon(x + 16, y + 19, 26, id, color);
+            self.label(r(x + 54, y + 4, 250, 56), label, 25, true, TEXT);
         }
     }
     fn voice(&mut self, v: &View, l: Lang, page: usize) {
@@ -422,12 +439,12 @@ impl Layout {
             let selected = current == name;
             self.button(
                 r(24, y, 672, 41),
-                if selected { SOFT } else { PAPER },
-                Some(if selected { MINT } else { LINE }),
+                if selected { ACTIVE_TINT } else { PLATTER },
+                Some(if selected { GREEN } else { GLASS_RIM }),
                 Command::Monitor(name.into()),
             );
             if selected {
-                self.icon(40, y + 10, 21, Icon::Check, MINT);
+                self.icon(40, y + 10, 21, Icon::Check, GREEN);
             }
             self.label(
                 r(73, y, 607, 41),
@@ -452,16 +469,16 @@ impl Layout {
         min: bool,
         max: bool,
     ) {
-        self.surface(r(x, 99, 328, 130), 12, PAPER, Some(LINE), None);
+        self.surface(r(x, 99, 328, 130), 16, PLATTER, Some(GLASS_RIM), None);
         self.label(r(x + 16, 108, 295, 39), label, 24, false, MUTE);
         self.icon_button(r(x + 13, 156, 65, 57), Icon::Minus, (!min).then_some(minus));
         self.center(r(x + 81, 152, 166, 64), &val, 37, true, TEXT);
         self.icon_button(r(x + 250, 156, 65, 57), Icon::Plus, (!max).then_some(plus));
     }
     fn switch_line(&mut self, y: i32, label: &str, on: bool, cmd: Command) {
-        self.button(r(24, y, 672, 60), PAPER, Some(LINE), cmd);
+        self.surface(r(24, y, 672, 60), 16, PLATTER, Some(GLASS_RIM), Some(cmd));
         self.label(r(44, y + 2, 545, 56), label, 28, true, TEXT);
-        self.toggle(621, y + 15, on, SKY);
+        self.toggle(621, y + 15, on, BLUE);
     }
     fn captions(&mut self, v: &View, l: Lang) {
         let c = &v.cfg;
@@ -539,20 +556,20 @@ impl Layout {
             let editing = m.edit == Some(panel);
             self.surface(
                 r(24, y, 505, 131),
-                12,
-                if editing { SOFT } else { PAPER },
-                Some(if editing { SKY } else { LINE }),
+                16,
+                if editing { ACTIVE_TINT } else { PLATTER },
+                Some(if editing { BLUE } else { GLASS_RIM }),
                 enabled.then_some(Command::Edit(panel)),
             );
             self.icon(44, y + 19, 29, id, if enabled { SKY } else { MUTE });
             self.label(r(85, y + 9, 333, 49), label, 32, true, TEXT);
-            self.toggle(454, y + 19, editing, SKY);
+            self.toggle(454, y + 19, editing, BLUE);
             self.label(r(44, y + 69, 462, 46), subtitle, 24, false, MUTE);
             self.surface(
                 r(541, y, 155, 131),
-                12,
-                INK,
-                Some(LINE),
+                16,
+                WELL,
+                Some(GLASS_RIM),
                 enabled.then_some(Command::Reset(panel)),
             );
             self.icon(605, y + 23, 29, Icon::Reset, MUTE);
@@ -608,8 +625,8 @@ impl Layout {
             let sel = *code == current;
             self.button(
                 r(x, y, 216, 65),
-                if sel { SOFT } else { PAPER },
-                Some(if sel { SKY } else { LINE }),
+                if sel { ACTIVE_TINT } else { PLATTER },
+                Some(if sel { BLUE } else { GLASS_RIM }),
                 Command::Target(inbound, (*code).into()),
             );
             self.center(
@@ -634,11 +651,12 @@ impl Layout {
             let x = 24 + (i % 2) as i32 * 344;
             let y = 100 + (i / 2) as i32 * 144;
             let sel = lang == l;
-            self.button(
+            self.surface(
                 r(x, y, 328, 129),
-                if sel { SOFT } else { PAPER },
-                Some(if sel { SKY } else { LINE }),
-                Command::Interface(code),
+                18,
+                if sel { ACTIVE_TINT } else { PLATTER },
+                Some(if sel { BLUE } else { GLASS_RIM }),
+                Some(Command::Interface(code)),
             );
             self.center(
                 r(x + 18, y + 19, 292, 91),
@@ -684,9 +702,9 @@ impl Layout {
         };
         self.surface(
             r(24, 94, 430, 55),
-            10,
-            SOFT,
-            Some(SKY),
+            14,
+            ACTIVE_TINT,
+            Some(BLUE),
             (m.mic != MicStatus::Loading).then_some(Command::Listen),
         );
         self.icon(40, 108, 26, Icon::Mic, SKY);
@@ -736,12 +754,12 @@ impl Layout {
             let selected = v.cfg.s("/outbound/mic_device") == id;
             self.button(
                 r(24, y, 672, 42),
-                if selected { SOFT } else { PAPER },
-                Some(if selected { MINT } else { LINE }),
+                if selected { ACTIVE_TINT } else { PLATTER },
+                Some(if selected { GREEN } else { GLASS_RIM }),
                 Command::Pick(id.into()),
             );
             if selected {
-                self.icon(40, y + 10, 22, Icon::Check, MINT);
+                self.icon(40, y + 10, 22, Icon::Check, GREEN);
             }
             self.label(r(74, y + 1, 604, 40), name, 26, selected, TEXT);
         }
@@ -770,43 +788,45 @@ impl Layout {
         }
         for (i, (engine, label)) in options.into_iter().enumerate() {
             let x = 24 + (i % 2) as i32 * 344;
-            let y = 96 + (i / 2) as i32 * 88;
+            let y = 92 + (i / 2) as i32 * 84;
             let selected = if inbound && engine.is_empty() {
                 v.cfg.s("/inbound/provider").is_empty()
             } else {
                 current == engine && (!inbound || !v.cfg.s("/inbound/provider").is_empty())
             };
-            self.button(
-                r(x, y, 328, 76),
-                if selected { SOFT } else { PAPER },
-                Some(if selected { SKY } else { LINE }),
-                Command::Engine(inbound, engine),
+            self.surface(
+                r(x, y, 328, 72),
+                16,
+                if selected { ACTIVE_TINT } else { PLATTER },
+                Some(if selected { BLUE } else { GLASS_RIM }),
+                Some(Command::Engine(inbound, engine)),
             );
             self.icon(
                 x + 16,
                 y + 22,
-                29,
-                Icon::Talk,
+                28,
+                Icon::Engine,
                 if selected { SKY } else { MUTE },
             );
             self.label(
-                r(x + 58, y + 8, 250, 60),
+                r(x + 56, y + 8, 252, 56),
                 label,
-                29,
+                28,
                 true,
                 if selected { TEXT } else { MUTE },
             );
         }
-        self.button(
-            r(24, 352, 672, 36),
-            INK,
-            Some(LINE),
-            Command::Open(Screen::Settings),
+        self.surface(
+            r(24, 348, 672, 38),
+            14,
+            WELL,
+            Some(GLASS_RIM),
+            Some(Command::Open(Screen::Settings)),
         );
         self.center(
-            r(30, 352, 660, 36),
+            r(30, 348, 660, 38),
             l.t("← 설정", "← Settings", "← 設定", "← 设置"),
-            24,
+            23,
             true,
             MUTE,
         );
@@ -839,9 +859,9 @@ impl Layout {
             let outbound = line.direction == "outbound";
             self.surface(
                 r(24, y, 672, 52),
-                8,
-                if outbound { SOFT } else { PAPER },
-                Some(LINE),
+                14,
+                if outbound { ACTIVE_TINT } else { PLATTER },
+                Some(if outbound { BLUE } else { GLASS_RIM }),
                 None,
             );
             self.label(
@@ -849,7 +869,7 @@ impl Layout {
                 &line.clock,
                 18,
                 false,
-                if outbound { SKY } else { MINT },
+                if outbound { SKY } else { GREEN },
             );
             self.label(
                 r(36, y + 25, 96, 24),
@@ -986,6 +1006,9 @@ mod tests {
                     inbound: true,
                     page: 0,
                 },
+                Screen::History,
+                Screen::Engines { inbound: false },
+                Screen::Engines { inbound: true },
             ] {
                 menu.screen = screen;
                 let layout = Layout::build(&menu, &view(), lang);

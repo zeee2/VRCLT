@@ -4,18 +4,22 @@ use std::sync::{
     LazyLock, OnceLock,
     atomic::{AtomicU8, Ordering},
 };
-pub const INK: Color32 = Color32::from_rgb(19, 23, 32);
-pub const NAV: Color32 = Color32::from_rgb(46, 55, 73);
-pub const MUTE: Color32 = Color32::from_rgb(164, 177, 193);
-pub const CANVAS: Color32 = Color32::from_rgb(24, 29, 40);
-pub const PAPER: Color32 = Color32::from_rgb(34, 41, 55);
-pub const TEXT: Color32 = Color32::from_rgb(237, 242, 247);
-pub const LINE: Color32 = Color32::from_rgb(62, 73, 92);
-pub const SKY: Color32 = Color32::from_rgb(152, 204, 248);
-pub const BLUE: Color32 = Color32::from_rgb(152, 204, 248);
-pub const MINT: Color32 = Color32::from_rgb(140, 209, 196);
-pub const SOFT: Color32 = Color32::from_rgb(44, 66, 87);
-pub const ALERT: Color32 = Color32::from_rgb(255, 181, 141);
+pub const INK: Color32 = Color32::from_rgb(20, 21, 24);
+pub const NAV: Color32 = Color32::from_rgb(44, 46, 53);
+pub const MUTE: Color32 = Color32::from_rgb(152, 152, 160);
+pub const CANVAS: Color32 = Color32::from_rgb(28, 29, 34);
+pub const PAPER: Color32 = Color32::from_rgb(41, 43, 49);
+pub const ELEVATED: Color32 = Color32::from_rgb(54, 56, 64);
+pub const TEXT: Color32 = Color32::from_rgb(245, 245, 247);
+pub const LINE: Color32 = Color32::from_rgb(66, 69, 77);
+pub const SKY: Color32 = Color32::from_rgb(100, 210, 255);
+pub const BLUE: Color32 = Color32::from_rgb(10, 132, 255);
+pub const PRIMARY_FILL: Color32 = Color32::from_rgb(10, 132, 255);
+pub const MINT: Color32 = Color32::from_rgb(48, 209, 88);
+pub const GREEN: Color32 = Color32::from_rgb(48, 209, 88);
+pub const SOFT: Color32 = Color32::from_rgb(28, 57, 94);
+pub const ALERT: Color32 = Color32::from_rgb(255, 159, 10);
+pub const RED: Color32 = Color32::from_rgb(255, 69, 58);
 pub static CJK: &[u8] = include_bytes!("../assets/fonts/NotoSansCJKkr-Regular.otf");
 pub static PRETENDARD: &[u8] = include_bytes!("../assets/fonts/PretendardJP-Regular.otf");
 pub static PRETENDARD_BOLD: &[u8] = include_bytes!("../assets/fonts/PretendardJP-Bold.otf");
@@ -223,41 +227,70 @@ pub fn setup(ctx: &Context) {
     v.panel_fill = CANVAS;
     v.window_fill = PAPER;
     v.extreme_bg_color = INK;
+    v.faint_bg_color = ELEVATED;
     v.override_text_color = Some(TEXT);
-    v.hyperlink_color = BLUE;
-    v.widgets.inactive.bg_fill = PAPER;
-    v.widgets.inactive.weak_bg_fill = PAPER;
+    v.hyperlink_color = SKY;
+    v.window_corner_radius = 14.into();
+    v.menu_corner_radius = 10.into();
+    v.window_stroke = Stroke::new(1_f32, LINE);
+    v.window_shadow = Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_black_alpha(115),
+    };
+    v.popup_shadow = Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(105),
+    };
+    v.widgets.inactive.bg_fill = ELEVATED;
+    v.widgets.inactive.weak_bg_fill = ELEVATED;
     v.widgets.inactive.bg_stroke = Stroke::new(1_f32, LINE);
+    v.widgets.inactive.corner_radius = 8.into();
     v.widgets.hovered.bg_fill = SOFT;
     v.widgets.hovered.weak_bg_fill = SOFT;
     v.widgets.hovered.bg_stroke = Stroke::new(1_f32, BLUE);
-    v.selection.bg_fill = SOFT;
+    v.widgets.hovered.corner_radius = 8.into();
+    v.widgets.active.bg_fill = SOFT;
+    v.widgets.active.weak_bg_fill = SOFT;
+    v.widgets.active.bg_stroke = Stroke::new(1.2_f32, BLUE);
+    v.widgets.active.corner_radius = 8.into();
+    v.selection.bg_fill = BLUE;
+    v.selection.stroke = Stroke::new(1_f32, Color32::WHITE);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, LINE);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1_f32, TEXT);
     ctx.all_styles_mut(|s| {
         s.visuals = v.clone();
-        s.spacing.item_spacing = vec2(9., 9.);
-        s.spacing.button_padding = vec2(12., 7.);
-        s.spacing.interact_size.y = 30.;
+        s.spacing.item_spacing = vec2(10., 10.);
+        s.spacing.button_padding = vec2(14., 8.);
+        s.spacing.interact_size.y = 32.;
         s.text_styles
-            .insert(TextStyle::Body, FontId::proportional(16.));
+            .insert(TextStyle::Body, FontId::proportional(15.));
         s.text_styles
-            .insert(TextStyle::Button, FontId::proportional(15.));
-        s.visuals.window_corner_radius = 8.into();
+            .insert(TextStyle::Button, FontId::proportional(14.));
+        s.text_styles
+            .insert(TextStyle::Small, FontId::proportional(12.5));
+        s.visuals.window_corner_radius = 14.into();
     });
 }
 pub fn bold(s: &str, size: f32) -> RichText {
     RichText::new(s).font(FontId::new(size, FontFamily::Name("Heading".into())))
 }
 pub fn hint(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(s).size(15.).color(MUTE));
+    ui.label(RichText::new(s).size(13.5).color(MUTE));
+}
+pub fn section_header(ui: &mut Ui, title: &str) {
+    ui.add_space(2.);
+    ui.label(bold(title, 13.).color(MUTE));
 }
 pub fn card_frame() -> Frame {
     Frame::new()
         .fill(PAPER)
         .stroke(Stroke::new(1_f32, LINE))
         .inner_margin(18)
-        .corner_radius(10)
+        .corner_radius(14)
 }
 pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     card_frame().show(ui, |ui| {
@@ -265,14 +298,130 @@ pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         add(ui);
     });
 }
+pub fn group_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(PAPER)
+        .stroke(Stroke::new(1_f32, LINE))
+        .inner_margin(Margin::symmetric(16, 14))
+        .corner_radius(14)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            add(ui);
+        });
+}
+pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
+    Frame::new()
+        .fill(bg)
+        .inner_margin(Margin::symmetric(9, 3))
+        .corner_radius(99)
+        .show(ui, |ui| {
+            ui.label(bold(text, 12.).color(fg));
+        });
+}
+pub fn switch(ui: &mut Ui, on: bool, tint: Color32, a11y_label: &str) -> Response {
+    let (r, response) = ui.allocate_exact_size(vec2(42., 24.), Sense::click());
+    let p = ui.painter();
+    let track = if on {
+        tint
+    } else if response.hovered() {
+        Color32::from_rgb(84, 86, 98)
+    } else {
+        Color32::from_rgb(66, 68, 78)
+    };
+    p.rect_filled(r, 12, track);
+    let thumb_x = if on { r.right() - 12. } else { r.left() + 12. };
+    let thumb = pos2(thumb_x, r.center().y);
+    p.circle_filled(
+        thumb + vec2(0., 1.),
+        9.5,
+        Color32::from_black_alpha(if on { 55 } else { 40 }),
+    );
+    p.circle_filled(thumb, 9.5, Color32::WHITE);
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, a11y_label));
+    if response.has_focus() {
+        p.rect_stroke(
+            r.expand(2.),
+            14,
+            Stroke::new(1.5_f32, BLUE),
+            StrokeKind::Outside,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+pub fn segmented<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    current: T,
+    items: &[(T, &str)],
+    min_width: f32,
+) -> Option<T> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut picked = None;
+    let total_w = min_width.max(ui.available_width().min(min_width));
+    let n = items.len() as f32;
+    let seg_w = ((total_w - 6.) / n).max(52.);
+    let full_w = seg_w * n + 6.;
+    let (outer, _) = ui.allocate_exact_size(vec2(full_w, 34.), Sense::hover());
+    let p = ui.painter();
+    p.rect(outer, 10, NAV, Stroke::new(1_f32, LINE), StrokeKind::Inside);
+    for (idx, (val, label)) in items.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            pos2(outer.left() + 3. + seg_w * idx as f32, outer.top() + 3.),
+            vec2(seg_w, outer.height() - 6.),
+        );
+        let active = *val == current;
+        let resp = ui.interact(seg, ui.id().with(("seg", idx, *label)), Sense::click());
+        if active {
+            p.rect(
+                seg,
+                7,
+                ELEVATED,
+                Stroke::new(1_f32, Color32::from_white_alpha(28)),
+                StrokeKind::Inside,
+            );
+        } else if resp.hovered() {
+            p.rect_filled(seg, 7, Color32::from_white_alpha(12));
+        }
+        p.text(
+            seg.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            FontId::new(13.5, family(*label, scripts(), active)),
+            if active { TEXT } else { MUTE },
+        );
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, active, *label));
+        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            picked = Some(*val);
+        }
+    }
+    picked
+}
+pub fn setting_row(ui: &mut Ui, label: &str, add_control: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(named(label).size(15.).color(TEXT));
+        ui.with_layout(Layout::right_to_left(Align::Center), add_control);
+    });
+}
 pub fn primary(ui: &mut Ui, text: &str) -> Response {
     ui.add(
-        Button::new(bold(text, 16.).color(INK))
-            .fill(BLUE)
+        Button::new(bold(text, 15.).color(Color32::WHITE))
+            .fill(PRIMARY_FILL)
             .stroke(Stroke::NONE)
-            .min_size(vec2(130., 38.))
-            .corner_radius(7),
+            .min_size(vec2(132., 36.))
+            .corner_radius(9),
     )
+    .on_hover_cursor(CursorIcon::PointingHand)
+}
+pub fn secondary_danger(ui: &mut Ui, text: &str) -> Response {
+    ui.add(
+        Button::new(bold(text, 15.).color(RED))
+            .fill(Color32::from_rgb(66, 30, 32))
+            .stroke(Stroke::new(1_f32, Color32::from_rgb(132, 48, 46)))
+            .min_size(vec2(132., 36.))
+            .corner_radius(9),
+    )
+    .on_hover_cursor(CursorIcon::PointingHand)
 }
 pub fn mark(p: &Painter, pos: Pos2, size: f32) {
     for (x, y, c, right) in [
@@ -312,33 +461,37 @@ pub fn choice(
     let p = ui.painter();
     p.rect(
         r,
-        8,
-        if selected { SOFT } else { PAPER },
+        12,
+        if selected {
+            SOFT
+        } else if resp.hovered() {
+            ELEVATED
+        } else {
+            PAPER
+        },
         Stroke::new(
-            if selected { 1.7_f32 } else { 1_f32 },
+            if selected { 1.6_f32 } else { 1_f32 },
             if selected { BLUE } else { LINE },
         ),
         StrokeKind::Inside,
     );
     let center = pos2(r.left() + 23., r.center().y);
-    p.circle_stroke(
-        center,
-        7.,
-        Stroke::new(1.7_f32, if selected { BLUE } else { MUTE }),
-    );
     if selected {
-        p.circle_filled(center, 3.6, BLUE);
+        p.circle_filled(center, 8.5, BLUE);
+        p.circle_filled(center, 3.2, Color32::WHITE);
+    } else {
+        p.circle_stroke(center, 8., Stroke::new(1.5_f32, MUTE));
     }
     let y = if description.is_empty() {
         r.center().y
     } else {
-        r.top() + 21.
+        r.top() + 22.
     };
     let rect = p.text(
         pos2(r.left() + 44., y),
         Align2::LEFT_CENTER,
         title,
-        FontId::new(18., FontFamily::Name("Heading".into())),
+        FontId::new(16.5, FontFamily::Name("Heading".into())),
         TEXT,
     );
     if !tag.is_empty() {
@@ -346,8 +499,8 @@ pub fn choice(
             pos2(rect.right() + 12., y),
             Align2::LEFT_CENTER,
             tag,
-            FontId::proportional(13.),
-            BLUE,
+            FontId::proportional(12.5),
+            SKY,
         );
     }
     if !description.is_empty() {
@@ -355,7 +508,7 @@ pub fn choice(
             pos2(r.left() + 44., r.top() + 45.),
             Align2::LEFT_CENTER,
             description,
-            FontId::proportional(14.),
+            FontId::proportional(13.5),
             MUTE,
         );
     }
@@ -363,8 +516,8 @@ pub fn choice(
     if resp.has_focus() {
         p.rect_stroke(
             r.shrink(3.),
-            6,
-            Stroke::new(1_f32, BLUE),
+            10,
+            Stroke::new(1.5_f32, BLUE),
             StrokeKind::Inside,
         );
     }
@@ -378,23 +531,23 @@ pub fn engines(ui: &mut Ui, selected: &str, l: crate::labels::Lang) -> Option<&'
                 "soniox",
                 "Soniox",
                 "Speech-to-Text + TTS",
-                l.t("가장 추천", "Top pick", "一番おすすめ", "首选推荐"),
+                l.t("추천", "Top pick", "おすすめ", "推荐"),
             ),
             (
                 "gemini",
                 "Gemini",
                 "3.5 Live Translate",
-                l.t("무료 추천", "Free tier", "無料枠", "免费推荐"),
+                l.t("무료", "Free tier", "無料枠", "免费"),
             ),
             ("qwen", "Qwen", "LiveTranslate", ""),
             ("openai", "GPT", "OpenAI Realtime", ""),
         ]) {
             let active = selected == id;
             let (r, response) =
-                col.allocate_exact_size(vec2(col.available_width(), 76.), Sense::click());
+                col.allocate_exact_size(vec2(col.available_width(), 78.), Sense::click());
             let p = col.painter();
             let border = if active || response.has_focus() {
-                SKY
+                BLUE
             } else if response.hovered() {
                 MUTE
             } else {
@@ -402,35 +555,55 @@ pub fn engines(ui: &mut Ui, selected: &str, l: crate::labels::Lang) -> Option<&'
             };
             p.rect(
                 r,
-                7,
-                if active { SOFT } else { PAPER },
+                12,
+                if active {
+                    SOFT
+                } else if response.hovered() {
+                    ELEVATED
+                } else {
+                    PAPER
+                },
                 Stroke::new(if active { 1.6_f32 } else { 1_f32 }, border),
                 StrokeKind::Inside,
             );
             let x = r.left() + 14.;
-            let y = r.top() + 13.;
+            let y = r.top() + 14.;
             p.text(
                 pos2(x, y),
                 Align2::LEFT_TOP,
                 name,
-                FontId::new(24., FontFamily::Name("Heading".into())),
+                FontId::new(21., FontFamily::Name("Heading".into())),
                 TEXT,
             );
             if !tag.is_empty() {
-                p.text(
-                    pos2(r.right() - 11., y + 2.),
-                    Align2::RIGHT_TOP,
-                    tag,
-                    FontId::proportional(12.),
-                    if id == "soniox" { MINT } else { SKY },
+                let tag_bg = if id == "soniox" {
+                    Color32::from_rgba_unmultiplied(48, 209, 88, 36)
+                } else {
+                    Color32::from_rgba_unmultiplied(100, 210, 255, 36)
+                };
+                let tag_fg = if id == "soniox" { GREEN } else { SKY };
+                let g = p.layout_no_wrap(
+                    tag.to_owned(),
+                    FontId::new(11., FontFamily::Name(HEADING.into())),
+                    tag_fg,
+                );
+                let pill = Rect::from_min_size(
+                    pos2(r.right() - g.size().x - 24., y + 2.),
+                    vec2(g.size().x + 12., 19.),
+                );
+                p.rect_filled(pill, 9.5, tag_bg);
+                p.galley(
+                    pos2(pill.left() + 6., pill.center().y - g.size().y * 0.5),
+                    g,
+                    tag_fg,
                 );
             }
             p.text(
-                pos2(x, r.bottom() - 12.),
+                pos2(x, r.bottom() - 13.),
                 Align2::LEFT_BOTTOM,
                 model,
-                FontId::proportional(14.),
-                MUTE,
+                FontId::proportional(13.),
+                if active { TEXT } else { MUTE },
             );
             response
                 .widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, active, name));
@@ -442,36 +615,24 @@ pub fn engines(ui: &mut Ui, selected: &str, l: crate::labels::Lang) -> Option<&'
     picked
 }
 pub fn meter(ui: &mut Ui, level: u32, inbound: bool) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
     let p = ui.painter();
-    let width = r.width() - 59.;
+    let track_w = (r.width() - 62.).max(40.);
+    let track = Rect::from_min_size(pos2(r.left(), r.center().y - 3.5), vec2(track_w, 7.));
     let db = 20. * ((level.max(1) as f32) / 32768.).log10();
-    let lit = (((db + 60.) / 60.).clamp(0., 1.) * 38.).ceil() as usize;
-    for i in 0..38 {
-        let w = width / 38.;
-        let x = r.left() + w * i as f32;
-        p.rect_filled(
-            Rect::from_min_size(pos2(x, r.top() + 2.), vec2((w - 2.).max(1.), 9.)),
-            1,
-            if i >= lit {
-                LINE
-            } else if i > 34 {
-                ALERT
-            } else if inbound {
-                MINT
-            } else {
-                SKY
-            },
-        );
-    }
-    for (part, s) in [(0., "−60"), (0.4, "−36"), (0.8, "−12"), (1., "0")] {
-        p.text(
-            pos2(r.left() + part * (width - 10.), r.top() + 15.),
-            Align2::LEFT_TOP,
-            s,
-            FontId::monospace(10.),
-            MUTE,
-        );
+    let ratio = ((db + 60.) / 60.).clamp(0., 1.);
+    p.rect_filled(track, 3.5, ELEVATED);
+    if ratio > 0.005 {
+        let fill_w = (track.width() * ratio).max(7.);
+        let fill = Rect::from_min_size(track.min, vec2(fill_w, track.height()));
+        let tint = if ratio > 0.90 {
+            ALERT
+        } else if inbound {
+            GREEN
+        } else {
+            SKY
+        };
+        p.rect_filled(fill, 3.5, tint);
     }
     let value = if level == 0 {
         "−∞ dB".to_owned()
@@ -479,11 +640,17 @@ pub fn meter(ui: &mut Ui, level: u32, inbound: bool) {
         format!("{db:.0} dB")
     };
     p.text(
-        pos2(r.right(), r.top()),
-        Align2::RIGHT_TOP,
+        pos2(r.right(), r.center().y),
+        Align2::RIGHT_CENTER,
         value,
-        FontId::monospace(12.),
-        if inbound { MINT } else { SKY },
+        FontId::monospace(11.5),
+        if ratio > 0.90 {
+            ALERT
+        } else if inbound {
+            GREEN
+        } else {
+            SKY
+        },
     );
 }
 pub fn device(

@@ -30,8 +30,12 @@ pub(super) fn history(
 ) -> scroll_area::ScrollAreaOutput<()> {
     let space_below_title =
         ui.clip_rect().height() - (ui.next_widget_position().y - ui.max_rect().top());
-    let frame = card_frame().inner_margin(Margin::symmetric(14, 8));
-    let height = (space_below_title - frame.total_margin().sum().y).clamp(98., 210.);
+    let frame = Frame::new()
+        .fill(INK)
+        .stroke(Stroke::new(1_f32, LINE))
+        .inner_margin(Margin::symmetric(16, 12))
+        .corner_radius(12);
+    let height = (space_below_title - frame.total_margin().sum().y).clamp(98., 220.);
     frame
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());

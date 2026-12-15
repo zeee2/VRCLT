@@ -96,6 +96,9 @@ pub enum Action {
     PlacePanel(crate::vr::Placement),
     Microphone(String),
     Show,
+    ToggleSession,
+    OpenPage(u8),
+    Quit,
     Warning(String),
 }
 pub async fn listen(

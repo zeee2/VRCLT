@@ -25,6 +25,8 @@ pub enum Icon {
     Check,
     Refresh,
     Wrist,
+    History,
+    Engine,
 }
 pub struct Renderer {
     regular: FontRef<'static>,
@@ -52,22 +54,35 @@ impl Canvas {
         if x < 0 || y < 0 || x >= self.width || y >= self.height || alpha <= 0. {
             return;
         }
-        let i = ((self.width * y + x) * 4) as usize;
-        let pixel = &mut self.pixels[i..i + 4];
-        let color = c.to_array();
-        if alpha >= 0.999 {
-            pixel.copy_from_slice(&color);
+        let [cr, cg, cb, ca] = c.to_srgba_unmultiplied();
+        let eff_a = (alpha * (ca as f32 / 255.)).clamp(0., 1.);
+        if eff_a <= 0. {
             return;
         }
-        let a = alpha.clamp(0., 1.);
-        let old = (pixel[3] as f32 / 255.) * (1. - a);
-        let total = a + old;
+        let i = ((self.width * y + x) * 4) as usize;
+        let pixel = &mut self.pixels[i..i + 4];
+        if eff_a >= 0.999 {
+            pixel.copy_from_slice(&[cr, cg, cb, 255]);
+            return;
+        }
+        let old = (pixel[3] as f32 / 255.) * (1. - eff_a);
+        let total = eff_a + old;
+        if total <= 0.0001 {
+            pixel.fill(0);
+            return;
+        }
+        let src = [cr, cg, cb];
         for j in 0..3 {
-            pixel[j] = ((color[j] as f32 * a + pixel[j] as f32 * old) / total).round() as u8;
+            pixel[j] = ((src[j] as f32 * eff_a + pixel[j] as f32 * old) / total).round() as u8;
         }
         pixel[3] = (255. * total).round() as u8;
     }
     fn round(&mut self, b: Rect, r: i32, c: Color32) {
+        if c.a() == 0 {
+            return;
+        }
+        let rgba = c.to_srgba_unmultiplied();
+        let opaque = rgba[3] == 255;
         let radius = r.min(b.w / 2).min(b.h / 2) as f32;
         // Fill complete scanline spans in one pass; only the two edge pixels need blending.
         for y in b.y.max(0)..(b.y + b.h).min(self.height) {
@@ -82,11 +97,16 @@ impl Canvas {
             let a = start.clamp(0, self.width);
             let z = end.clamp(0, self.width);
             if z > a {
-                let bytes = &mut self.pixels
-                    [((y * self.width + a) * 4) as usize..((y * self.width + z) * 4) as usize];
-                let color = c.to_array();
-                for pixel in bytes.chunks_exact_mut(4) {
-                    pixel.copy_from_slice(&color);
+                if opaque {
+                    let bytes = &mut self.pixels
+                        [((y * self.width + a) * 4) as usize..((y * self.width + z) * 4) as usize];
+                    for pixel in bytes.chunks_exact_mut(4) {
+                        pixel.copy_from_slice(&rgba);
+                    }
+                } else {
+                    for x in a..z {
+                        self.dot(x, y, c, 1.);
+                    }
                 }
             }
         }
@@ -266,6 +286,16 @@ impl Canvas {
                 );
                 path(self, &[(9., 12.), (15., 12.)]);
             }
+            Icon::History => {
+                ring(self, 12., 12., 9., 9.);
+                path(self, &[(12., 7.), (12., 12.), (16., 14.)]);
+            }
+            Icon::Engine => {
+                path(self, &[(4., 8.), (20., 8.)]);
+                path(self, &[(4., 16.), (20., 16.)]);
+                ring(self, 9., 8., 2.2, 2.2);
+                ring(self, 15., 16., 2.2, 2.2);
+            }
         }
     }
 }
@@ -416,17 +446,26 @@ impl Renderer {
                     } else {
                         *stroke
                     };
+                    let [fr, fg, fb, fa] = fill.to_srgba_unmultiplied();
                     let inner = if down {
-                        Color32::from_rgb(
-                            fill.r().saturating_add(16),
-                            fill.g().saturating_add(18),
-                            fill.b().saturating_add(20),
+                        Color32::from_rgba_unmultiplied(
+                            fr.saturating_add(16),
+                            fg.saturating_add(18),
+                            fb.saturating_add(22),
+                            fa.saturating_add(14),
+                        )
+                    } else if hot {
+                        Color32::from_rgba_unmultiplied(
+                            fr.saturating_add(8),
+                            fg.saturating_add(9),
+                            fb.saturating_add(12),
+                            fa.saturating_add(10),
                         )
                     } else {
                         *fill
                     };
                     if let Some(color) = border {
-                        let n = if hot { 3 } else { 1 };
+                        let n = if hot { 2 } else { 1 };
                         canvas.round(*rect, *radius, color);
                         canvas.round(rect.inset(n), (*radius - n).max(0), inner);
                     } else {
